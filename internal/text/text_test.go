@@ -86,3 +86,21 @@ func TestLineCollapsesNewlines(t *testing.T) {
 		t.Errorf("Line = %q, want the space counted in the limit", got)
 	}
 }
+
+// A carriage return or a tab breaks a single row as surely as a newline: "\r"
+// moves the cursor back to the start of the line, and a tab adds a column to
+// a tabwriter table.
+func TestLineCollapsesCarriageReturnsAndTabs(t *testing.T) {
+	if got := Line("two\r\nlines", 20); got != "two lines" {
+		t.Errorf("Line = %q, want a CRLF collapsed to one space", got)
+	}
+	if got := Line("old\rnew", 20); got != "old new" {
+		t.Errorf("Line = %q, want a lone CR collapsed", got)
+	}
+	if got := Line("fix\tthe build", 20); got != "fix the build" {
+		t.Errorf("Line = %q, want the tab collapsed", got)
+	}
+	if got := Line("a\r\nb\tc", 4); got != "a b "+Ellipsis {
+		t.Errorf("Line = %q, want collapse then clip", got)
+	}
+}
