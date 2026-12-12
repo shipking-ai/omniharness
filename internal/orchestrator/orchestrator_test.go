@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"omniharness/internal/agent"
 	"omniharness/internal/budget"
@@ -1039,6 +1040,31 @@ func TestFormatDepOutputsTruncatesLongOutput(t *testing.T) {
 	}
 	if len(got) > depOutputCap+100 {
 		t.Fatalf("got length %d, want it bounded near the cap, not the full 6500-char input", len(got))
+	}
+}
+
+// The dependency-output cap and the step summary sliced bytes, so either could
+// end a cut halfway through a character. The leading "a" puts the byte limit
+// inside a three-byte character.
+func TestFormatDepOutputsNeverSplitsACharacter(t *testing.T) {
+	long := "a" + strings.Repeat("日", depOutputCap)
+	step := strategy.Step{ID: "s2", Depends: []string{"s1"}}
+	got := formatDepOutputs(step, map[string]string{"s1": long})
+	if !utf8.ValidString(got) {
+		t.Fatal("the truncated dependency output is not valid UTF-8")
+	}
+	if n := strings.Count(got, "日"); n != depOutputCap-1 {
+		t.Fatalf("kept %d characters, want %d: the cap counts characters", n, depOutputCap-1)
+	}
+}
+
+func TestSummarizeOutputNeverSplitsACharacter(t *testing.T) {
+	got := summarizeOutput("a" + strings.Repeat("日", 400))
+	if !utf8.ValidString(got) {
+		t.Fatalf("summary is not valid UTF-8: %q", got)
+	}
+	if n := strings.Count(got, "日"); n != 299 {
+		t.Fatalf("kept %d characters, want 299: the summary is 300 characters", n)
 	}
 }
 
