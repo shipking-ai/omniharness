@@ -31,6 +31,7 @@ func newRunCmd() *cobra.Command {
 		maxCost      float64
 		maxDuration  time.Duration
 		maxToolCalls int
+		quiet        bool
 	)
 	cmd := &cobra.Command{
 		Use:   "run [prompt]",
@@ -55,8 +56,17 @@ execution through OmniRoute. The prompt may be given as an argument, with
 			defer rt.Close()
 			installApprover(rt, rootOpts.Yes)
 			cfg, _ := loadConfig()
+			// Progress starts before the gateway check: that probe can take
+			// tens of seconds on a cold OmniRoute, and it is the first thing a
+			// run does. Everything here goes to stderr, so stdout keeps the
+			// result to itself.
+			prog := newProgress(os.Stderr, !headless && isTerminal(os.Stderr), quiet)
+			prog.Note("checking " + cfg.OmniRoute.Endpoint)
 			if err := ensureAuth(cmd.Context(), rt, cfg, authPrompter{interactive: isTerminal(os.Stdin), stdin: os.Stdin}); err != nil {
 				return err
+			}
+			if len(cfg.MCP.Servers) > 0 {
+				prog.Note(fmt.Sprintf("starting %d MCP server(s)", len(cfg.MCP.Servers)))
 			}
 			loadMCPServersFromConfig(cmd.Context(), rt, cfg)
 
@@ -69,7 +79,7 @@ execution through OmniRoute. The prompt may be given as an argument, with
 				sessionID = ss.ID
 			}
 
-			stop := streamEvents(rt, sessionID, headless)
+			stop := streamProgress(rt, sessionID, prog)
 			defer stop()
 
 			runCtx, cancel := context.WithCancel(cmd.Context())
@@ -109,6 +119,7 @@ execution through OmniRoute. The prompt may be given as an argument, with
 	cmd.Flags().Float64Var(&maxCost, "max-cost", 0, "estimated cost budget (USD)")
 	cmd.Flags().DurationVar(&maxDuration, "max-duration", 0, "wall-clock budget")
 	cmd.Flags().IntVar(&maxToolCalls, "max-tool-calls", 0, "tool-call budget")
+	cmd.Flags().BoolVar(&quiet, "quiet", false, "do not print progress; the result still prints")
 	return cmd
 }
 
@@ -149,11 +160,10 @@ func installInterrupt(cancel context.CancelFunc) {
 	}()
 }
 
-// streamEvents prints a compact live view of runtime events when headless.
-func streamEvents(rt *runtime.Runtime, sessionID string, headless bool) func() {
-	if !headless {
-		return func() {}
-	}
+// streamProgress forwards one session's events to the progress printer. It
+// runs for every invocation, not only --headless: silence while a task runs is
+// the difference between a slow run and a hung one.
+func streamProgress(rt *runtime.Runtime, sessionID string, prog *progress) func() {
 	ch, cancel := rt.Bus.Subscribe(512)
 	done := make(chan struct{})
 	go func() {
@@ -162,14 +172,13 @@ func streamEvents(rt *runtime.Runtime, sessionID string, headless bool) func() {
 			if e.SessionID != sessionID {
 				continue
 			}
-			if line := formatEvent(e); line != "" {
-				fmt.Fprintln(os.Stderr, line)
-			}
+			prog.Observe(e)
 		}
 	}()
 	return func() {
 		cancel()
 		<-done
+		prog.Close()
 	}
 }
 
@@ -207,7 +216,13 @@ func formatEvent(e event.Event) string {
 	case event.ModelResponded:
 		var d event.ModelRespondedData
 		_ = json.Unmarshal(e.Data, &d)
-		return fmt.Sprintf("model reply   %s (in=%d out=%d $%.4f %s)", d.Model, d.TokensIn, d.TokensOut, d.CostUSD, formatDuration(d.Latency))
+		// Cost appears only when the gateway priced the call. Printing
+		// $0.0000 for a reply nobody priced reads as "this run was free".
+		cost := ""
+		if d.CostUSD > 0 {
+			cost = fmt.Sprintf("$%.4f ", d.CostUSD)
+		}
+		return fmt.Sprintf("model reply   %s (in=%d out=%d %s%s)", d.Model, d.TokensIn, d.TokensOut, cost, formatDuration(d.Latency))
 	case event.ModelFailed:
 		var d event.ModelFailedData
 		_ = json.Unmarshal(e.Data, &d)

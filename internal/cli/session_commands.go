@@ -59,7 +59,8 @@ artifacts are reused; agents continue from the stored transcript.`,
 				}
 			}
 
-			stop := streamEvents(rt, ss.ID, headless)
+			prog := newProgress(os.Stderr, !headless && isTerminal(os.Stderr), false)
+			stop := streamProgress(rt, ss.ID, prog)
 			defer stop()
 
 			resumed, err := rt.RunTask(cmd.Context(), ss.ID, tsk.Spec.Prompt, runtime.RunOptions{
