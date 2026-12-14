@@ -180,6 +180,10 @@ type Model struct {
 	stream         string
 	streamFull     string
 	streamIdx      int
+	// previewText is the model's reply as it arrives from a streamed call,
+	// shown while the call is still open. previewModel names who is writing.
+	previewText  string
+	previewModel string
 
 	// Model combo picker.
 	comboSel int
@@ -919,9 +923,16 @@ func (m *Model) applyEvent(e event.Event) {
 		var d event.AgentStateData
 		decode(e, &d)
 		m.upsertAgent(e.AgentID, d)
+	case event.ModelDelta:
+		var d event.ModelDeltaData
+		decode(e, &d)
+		m.previewModel = d.Model
+		m.previewText += d.Text
 	case event.ModelResponded:
 		var d event.ModelRespondedData
 		decode(e, &d)
+		m.previewText = ""
+		m.previewModel = ""
 		if m.metrics.ModelCalls == 0 {
 			m.metrics = telemetry.SessionMetrics{}
 		}

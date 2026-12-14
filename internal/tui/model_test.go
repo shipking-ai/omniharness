@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"omniharness/internal/config"
+	"omniharness/internal/event"
 	"omniharness/internal/runtime"
 	"omniharness/internal/testutil"
 )
@@ -338,5 +340,33 @@ func TestModelModelPickerOverlay(t *testing.T) {
 	view := m.View()
 	if !strings.Contains(view, "free-stack") {
 		t.Fatalf("combo missing: %s", view)
+	}
+}
+
+// The visible half of streaming: the reply grows in the chat while the call is
+// still open, and goes away when the finished reply arrives.
+func TestModelShowsTheReplyWhileItStreams(t *testing.T) {
+	m, _ := newTestModel(t)
+	m.width, m.height = 100, 30
+	m.running = true
+
+	raw, err := json.Marshal(event.ModelDeltaData{
+		Model: "auto/cheap", Text: "half a reply", Chars: 12,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _ = update(t, m, eventMsg{E: event.Event{Type: event.ModelDelta, Data: raw}})
+	if !strings.Contains(m.View(), "half a reply") {
+		t.Fatalf("the streamed text is not on screen:\n%s", m.View())
+	}
+
+	final, err := json.Marshal(event.ModelRespondedData{Model: "auto/cheap", TokensIn: 10, TokensOut: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _ = update(t, m, eventMsg{E: event.Event{Type: event.ModelResponded, Data: final}})
+	if strings.Contains(m.View(), "half a reply") {
+		t.Fatalf("the live preview outlived the reply:\n%s", m.View())
 	}
 }

@@ -98,6 +98,20 @@ func (p *progress) Observe(e event.Event) {
 			p.Pending("asking " + d.Model)
 		}
 		return
+	case event.ModelDelta:
+		// The reply is arriving. On a terminal the line that asked for the
+		// call becomes a running count, so a slow reply looks alive rather
+		// than stuck; a pipe gets nothing, because one line per token is not
+		// a log.
+		if !p.tty {
+			return
+		}
+		var d event.ModelDeltaData
+		if json.Unmarshal(e.Data, &d) != nil {
+			return
+		}
+		p.Pending(fmt.Sprintf("replying %s · %d chars", d.Model, d.Chars))
+		return
 	case event.ToolRequested:
 		var d event.ToolRequestedData
 		if json.Unmarshal(e.Data, &d) == nil {

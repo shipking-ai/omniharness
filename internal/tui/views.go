@@ -131,6 +131,16 @@ func (m *Model) renderChat() string {
 		blocks = append(blocks, m.renderResultBubble(m.streamFull))
 	}
 
+	// A reply being written. The line grows as the model talks, so a long
+	// call reads as progress instead of a freeze.
+	if m.previewText != "" {
+		preview := []rune(m.previewText)
+		if len(preview) > 300 {
+			preview = preview[len(preview)-300:]
+		}
+		blocks = append(blocks, m.renderHarnessLine(m.previewModel+": "+string(preview)+"▌", ""))
+	}
+
 	// Live activity.
 	if m.running {
 		blocks = append(blocks, m.renderActivity())

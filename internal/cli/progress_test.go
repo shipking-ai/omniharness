@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"omniharness/internal/event"
+	"omniharness/internal/gateway"
 	"omniharness/internal/testutil"
 )
 
@@ -14,7 +15,14 @@ import (
 // were only streamed with --headless. A task that takes a minute looked like a
 // hang. This is the headline case: no flags, progress on stderr.
 func TestRunPrintsProgressWithoutHeadless(t *testing.T) {
-	fake := testutil.NewFakeOmniRoute(t, testutil.FakeStep{Content: "all done"})
+	// A file task that never calls a tool is a failed run now, so the script
+	// reads the file first: the point here is the progress line, not the rule.
+	fake := testutil.NewFakeOmniRoute(t,
+		testutil.FakeStep{ToolCalls: []gateway.ToolCall{
+			testutil.ToolCall("c1", "read_file", `{"path":"README.md"}`),
+		}},
+		testutil.FakeStep{Content: "all done"},
+	)
 	dir := t.TempDir()
 	testutil.InitFakeWorkspace(t, dir)
 	t.Setenv("OMNIHARNESS_DATA_DIR", dir)
@@ -171,4 +179,26 @@ func modelReplied(t *testing.T, cost float64) event.Event {
 	return eventOf(t, event.ModelResponded, event.ModelRespondedData{
 		Model: "auto/best-coding", TokensIn: 10, TokensOut: 5, CostUSD: cost,
 	})
+}
+
+// While the reply streams, the live line says so and counts what has arrived.
+// Before this the line stayed on "asking …" until the whole reply landed.
+func TestProgressCountsStreamedText(t *testing.T) {
+	var buf bytes.Buffer
+	p := newProgress(&buf, true, false)
+	p.Observe(eventOf(t, event.ModelRequested, event.ModelRequestedData{Model: "auto/cheap"}))
+	p.Observe(eventOf(t, event.ModelDelta, event.ModelDeltaData{Model: "auto/cheap", Text: "hel", Chars: 42}))
+
+	out := buf.String()
+	if !strings.Contains(out, "replying auto/cheap") || !strings.Contains(out, "42 chars") {
+		t.Fatalf("live line during a stream = %q", out)
+	}
+
+	// A pipe gets no per-token line: one line per token is not a log.
+	var piped bytes.Buffer
+	p2 := newProgress(&piped, false, false)
+	p2.Observe(eventOf(t, event.ModelDelta, event.ModelDeltaData{Model: "auto/cheap", Chars: 42}))
+	if strings.Contains(piped.String(), "replying") {
+		t.Fatalf("a non-terminal got a stream line per chunk: %q", piped.String())
+	}
 }
