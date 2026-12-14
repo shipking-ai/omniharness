@@ -37,7 +37,9 @@ export type KeyAction =
   | { kind: 'ctrlM' }
   | { kind: 'ctrlO' }
   | { kind: 'ctrlE' }
-  | { kind: 'ctrlB' };
+  | { kind: 'ctrlB' }
+  | { kind: 'ctrlA' }
+  | { kind: 'help' };
 
 /** Enable the kitty keyboard protocol (disambiguate escape codes). */
 export const KITTY_PUSH = '\x1b[>1u';
@@ -94,6 +96,7 @@ export function parseRawKey(chunk: string): KeyAction | null {
     if (code === 1) return { kind: 'home' };
     if (code === 4) return { kind: 'end' };
     if (code === 99 && modifier === 5) return { kind: 'ctrlC' }; // ctrl+c
+    if (code === 97 && modifier === 5) return { kind: 'ctrlA' }; // ctrl+a (sessions)
     if (code === 109 && modifier === 5) return { kind: 'ctrlM' }; // ctrl+m (kitty-only: legacy Ctrl+M is \r)
     if (code === 111 && modifier === 5) return { kind: 'ctrlO' }; // ctrl+o
     if (code === 101 && modifier === 5) return { kind: 'ctrlE' }; // ctrl+e

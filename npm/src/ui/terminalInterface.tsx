@@ -10,8 +10,13 @@ import { renderMarkdown, type MarkdownSegment } from './markdown.js';
 import { looksLikeDiff, diffSegments } from './diff.js';
 import { palette, type Palette } from './palette.js';
 import { capabilityLine, recentRows, shortenPath, twoColumn, type RecentSession } from './home.js';
-import { conversationWidth, overflowCount, sidebarMode, SIDEBAR_WIDTH, todoRows, usageRows, type UsageSummary } from './sidebar.js';
+import { compactTokens, conversationWidth, formatCost, overflowCount, sidebarMode, SIDEBAR_WIDTH, todoRows } from './sidebar.js';
 import { clip } from './clip.js';
+import { fold, foldRows, FOLD_MARK } from './fold.js';
+import { doingLine, runState, stateLabel } from './taskstate.js';
+import { resumeHint, sessionRows } from './sessions.js';
+import { changeLine, lineDiff } from './diffpreview.js';
+import { fitKeys } from './legend.js';
 import { planViewport } from './viewport.js';
 import { statusMarker, toolHead, type ToolStatus } from './toolrow.js';
 import { contextMeter, meterBar, windowIndex, type WindowIndex } from './modelWindows.js';
@@ -76,21 +81,6 @@ function toolVerb(tool: string): string {
     case 'write_memory': return 'memory';
     case 'start_preview': return 'preview';
     case 'route': return 'route';
-    default: return tool;
-  }
-}
-
-function phaseFor(tool: string): string {
-  switch (tool) {
-    case 'read_file': return 'reading files';
-    case 'write_file': return 'editing files';
-    case 'run_command': return 'running commands';
-    case 'semantic_search': return 'searching the workspace';
-    case 'index_workspace': return 'indexing the workspace';
-    case 'git_diff': return 'checking the diff';
-    case 'update_todo': return 'updating the plan';
-    case 'start_preview': return 'starting preview';
-    case 'write_memory': return 'remembering';
     default: return tool;
   }
 }
@@ -175,25 +165,56 @@ function SegmentText({ segments, role }: { segments: readonly MarkdownSegment[];
   ))}</Text>;
 }
 
-/** Expanded body of a tool card, rendered per tool type. */
-function renderToolBody(card: ToolCard, width: number, p: Palette): React.ReactElement {
+/**
+ * Body of a tool card, rendered per tool type and folded to `budget` rows.
+ *
+ * It used to be `split('\n').slice(0, 14)`: the first fourteen rows and no
+ * tail. A failing check prints its verdict in the last line, so the collapsed
+ * card showed a wall of passing output and no reason for the failure. The fold
+ * keeps the head, the last lines, and a count of what it left out.
+ */
+function renderToolBody(card: ToolCard, width: number, budget: number, p: Palette): React.ReactElement {
   const trail = card.trail;
-  if (!trail) return card.summary ? <Text dimColor>{card.summary.slice(0, width)}</Text> : <Text dimColor>(no output)</Text>;
+  if (!trail) return card.summary ? <Text dimColor>{clip(card.summary, width)}</Text> : <Text dimColor>(no output)</Text>;
   if (looksLikeDiff(trail)) {
-    return <>{diffSegments(trail, width).slice(0, 14).map((segments, index) => <SegmentText key={index} segments={segments} role="tool" />)}</>;
+    const all = diffSegments(trail, width);
+    const folded = foldRows(all, budget);
+    if (folded.hidden === 0) {
+      return <>{folded.rows.map((segments, index) => <SegmentText key={index} segments={segments} role="tool" />)}</>;
+    }
+    return <>
+      <SegmentText segments={folded.rows[0] ?? []} role="tool" />
+      <Text dimColor>{FOLD_MARK(folded.hidden)}</Text>
+      {folded.rows.slice(1).map((segments, index) => <SegmentText key={`t-${index}`} segments={segments} role="tool" />)}
+    </>;
   }
-  const rows = trail.split('\n').slice(0, 14);
+  const folded = fold(trail, budget);
+  const rows = folded.rows;
   if (card.name === 'write_file') {
     return <>{rows.map((line, index) => <Text key={index} color={p.success}>{line.slice(0, width)}</Text>)}</>;
   }
   if (card.name === 'run_command') {
     return <>{rows.map((line, index) => {
+      if (line.startsWith('…')) return <Text key={index} dimColor>{clip(line, width)}</Text>;
       const exit = /^exit (\d+)/.exec(line);
       const color = exit ? (exit[1] === '0' ? p.success : p.error) : undefined;
       return <Text key={index} color={color} dimColor={color === undefined}>{line.slice(0, width)}</Text>;
     })}</>;
   }
   return <>{rows.map((line, index) => <Text key={index} dimColor>{line.slice(0, width)}</Text>)}</>;
+}
+
+/**
+ * What a pending call would actually do, in one line: the command it would
+ * run, the file it would write, or its arguments for anything else.
+ */
+function approvalSubject(action: ApprovalAction): string {
+  const record = action.input as Record<string, unknown>;
+  if (action.tool === 'run_command') return `$ ${String(record.command ?? '(no command given)')}`;
+  if (action.tool === 'write_file') return String(record.path ?? '(unnamed file)');
+  if (typeof record.path === 'string') return record.path;
+  if (typeof record.query === 'string') return record.query;
+  return JSON.stringify(record).slice(0, 120);
 }
 
 /**
@@ -225,7 +246,6 @@ export interface SidebarProps {
   mode: AgentMode;
   perm: PermissionMode;
   workspace: string;
-  usage: UsageSummary;
   agents: readonly AgentLane[];
   todos: readonly TodoItem[];
   skills: number;
@@ -245,13 +265,12 @@ export interface SidebarProps {
  * reads as something failing to load.
  */
 function SidebarPanel(props: SidebarProps): React.ReactElement {
-  const { width, model, mode, perm, workspace, usage, agents, todos, skills, plugins } = props;
+  const { width, model, mode, perm, workspace, agents, todos, skills, plugins } = props;
   const inner = Math.max(10, width - 4);
   // Two columns of slack, not one. At an exact fit Ink still wraps, and a
   // wrapped value in a 34-column panel shows as a stray blank line under a
   // bare label — measured, not reasoned about.
   const value = Math.max(6, inner - LABEL_WIDTH - 2);
-  const usageLines = usageRows(usage);
   const shownTodos = todoRows(todos, 6, inner - 2);
   const moreTodos = overflowCount(todos.length, shownTodos.length);
 
@@ -264,11 +283,6 @@ function SidebarPanel(props: SidebarProps): React.ReactElement {
     </Field>
     <Field label="cwd">{shortenPath(workspace, value)}</Field>
     {skills > 0 && <Field label="skills">{clip(plugins > 0 ? `${skills} · ${plugins} plugins` : String(skills), value)}</Field>}
-
-    {usageLines.length > 0 && <Box flexDirection="column" marginTop={1}>
-      <Text bold dimColor>usage</Text>
-      {usageLines.map((row) => <Field key={row.label} label={row.label}>{clip(row.value, value)}</Field>)}
-    </Box>}
 
     {agents.length > 0 && <Box flexDirection="column" marginTop={1}>
       <Text bold dimColor>agents</Text>
@@ -419,7 +433,7 @@ export function TerminalInterface({ engine }: Props): React.ReactElement {
   const [liveThink, setLiveThink] = useState('');
   const [liveAnswer, setLiveAnswer] = useState('');
   const [kitty, setKitty] = useState<boolean | null>(null);
-  const [sessionsList, setSessionsList] = useState<{ name: string; savedAt: string }[]>([]);
+  const [sessionsList, setSessionsList] = useState<{ name: string; savedAt: string; state?: string; costUSD?: number }[]>([]);
   const [sessionsOpen, setSessionsOpen] = useState(false);
   const [sessionsIndex, setSessionsIndex] = useState(0);
   const [taskQueue, setTaskQueue] = useState<readonly TodoItem[]>(engine.state.taskQueue);
@@ -442,6 +456,18 @@ export function TerminalInterface({ engine }: Props): React.ReactElement {
 
   const pushLine = (line: Line): void => setLines((current) => [...current, line]);
   const pushTool = (text: string, toolName = 'system'): void => pushLine({ role: 'tool', text, toolName });
+  /** The gateway's own usage snapshot, read at the moment a fact is recorded. */
+  const metricsNow = (): ReturnType<MastraEngine['client']['snapshotMetrics']> => engine.client.snapshotMetrics();
+
+  /** Open the saved-session list, and say so when there is nothing to open. */
+  const openSessions = (): void => {
+    void listSessions(engine.state.workspace.root).then((found) => {
+      setSessionsList(found);
+      setSessionsIndex(0);
+      setSessionsOpen(found.length > 0);
+      if (found.length === 0) pushTool('no saved sessions — /save <name> keeps this one', 'sessions');
+    });
+  };
 
   useEffect(() => {
     let alive = true;
@@ -727,14 +753,14 @@ export function TerminalInterface({ engine }: Props): React.ReactElement {
     '/attach <files> — attach files to the next message',
     '/find <text> — list transcript lines containing <text>',
     '/chapters — list the turns in this session',
-    'keys: Ctrl+O models · Ctrl+E mode · Shift+Tab permissions (manual · accept edits · bypass) · Ctrl+T tool card · Ctrl+Y copy reply · Ctrl+L layout · Ctrl+C cancel/quit · up/down history',
+    'keys: Ctrl+O models · Ctrl+A sessions · Ctrl+E mode · Shift+Tab permissions (manual · accept edits · bypass) · Ctrl+B session panel · Ctrl+T expand a tool card · Ctrl+Y copy reply · Ctrl+L layout · ? help · Ctrl+C cancel/quit · up/down history',
     'history scrolls in your terminal · a prompt typed mid-run is queued and sent when the run ends',
   ];
 
   /** Apply a semantic key action, honoring the active overlay (approval, picker). */
   const applyAction = (action: KeyAction): void => {
     if (approval && action.kind !== 'submit' && action.kind !== 'escape' && action.kind !== 'ctrlC') return;
-    if (sessionsOpen && action.kind !== 'submit' && action.kind !== 'escape' && action.kind !== 'up' && action.kind !== 'down') return;
+    if (sessionsOpen && action.kind !== 'submit' && action.kind !== 'escape' && action.kind !== 'ctrlA' && action.kind !== 'up' && action.kind !== 'down') return;
     if (pickerOpen && action.kind !== 'submit' && action.kind !== 'escape' && action.kind !== 'up' && action.kind !== 'down') return;
     switch (action.kind) {
       case 'submit':
@@ -803,6 +829,17 @@ export function TerminalInterface({ engine }: Props): React.ReactElement {
             const name = saveMatch[1]!;
             void saveSnapshot(engine.state.workspace.root, name, {
               messages: [...engine.state.messages], taskQueue: [...engine.state.taskQueue], savedAt: new Date().toISOString(),
+              // Recorded so the session list can say how this ended and what it
+              // cost. Absent metrics stay absent: an unpriced run writes no
+              // cost, and the list then shows none rather than "$0".
+              state: engine.state.taskStatus,
+              ...(metricsNow().usage ? {
+                usage: {
+                  tokensIn: metricsNow().usage!.tokensIn,
+                  tokensOut: metricsNow().usage!.tokensOut,
+                  costUSD: metricsNow().usage!.costUsd,
+                },
+              } : {}),
             }).then(() => pushTool(`session saved: ${name}`, 'sessions'))
               .catch((reason: unknown) => pushLine({ role: 'error', text: `save failed: ${reason instanceof Error ? reason.message : String(reason)}` }));
             setEdit({ value: '', cursor: 0 });
@@ -859,6 +896,11 @@ export function TerminalInterface({ engine }: Props): React.ReactElement {
       case 'ctrlO': setPickerOpen(true); void loadPicker(); return;
       case 'ctrlE': cycleMode(); return;
       case 'ctrlB': setSidebarWanted((on) => !on); return;
+      case 'ctrlA':
+        if (sessionsOpen) { setSessionsOpen(false); return; }
+        openSessions();
+        return;
+      case 'help': HELP.forEach((text) => pushTool(text, 'help')); return;
       case 'up':
         if (sessionsOpen) { setSessionsIndex((current) => clamp(current - 1, 0, Math.max(0, sessionsList.length - 1))); return; }
         if (pickerOpen) { setPickerIndex((current) => clamp(current - 1, 0, Math.max(0, pickerItems.length - 1))); return; }
@@ -886,6 +928,7 @@ export function TerminalInterface({ engine }: Props): React.ReactElement {
     if (approval) {
       if (value === 'y' || value === 'Y' || key.return) { approve(true); return; }
       if (value === 'n' || value === 'N' || key.escape) { approve(false); return; }
+      if (value === 'a' || value === 'A') { approve(true, approval.scopes[approval.scopes.length - 1]?.id); return; }
       if (value === 't' || value === 'T') { approve(true, approval.scopes[0]?.id); return; }
       const digit = Number(value);
       if (Number.isInteger(digit) && digit >= 1 && digit <= approval.scopes.length) { approve(true, approval.scopes[digit - 1]?.id); return; }
@@ -896,6 +939,10 @@ export function TerminalInterface({ engine }: Props): React.ReactElement {
     if (key.ctrl && value.toLowerCase() === 'o') { applyAction({ kind: 'ctrlO' }); return; }
     if (key.ctrl && value.toLowerCase() === 'e') { applyAction({ kind: 'ctrlE' }); return; }
     if (key.ctrl && value.toLowerCase() === 'b') { applyAction({ kind: 'ctrlB' }); return; }
+    if (key.ctrl && value.toLowerCase() === 'a') { applyAction({ kind: 'ctrlA' }); return; }
+    // `?` opens help only on an empty prompt, as the Go cockpit does, so it
+    // cannot swallow the first character of a question someone is typing.
+    if (value === '?' && edit.value === '') { applyAction({ kind: 'help' }); return; }
     if (pickerOpen) {
       if (key.escape) { applyAction({ kind: 'escape' }); return; }
       if (key.upArrow || value === 'k') { applyAction({ kind: 'up' }); return; }
@@ -985,11 +1032,73 @@ export function TerminalInterface({ engine }: Props): React.ReactElement {
   const contextLabel = contextTokens > 0 ? `ctx ${meterBar(meter.fraction, 8)} ${Math.round(meter.fraction * 100)}%` : '';
   const compression = metrics.compression.inputTokens > 0 ? `${Math.round((1 - metrics.compression.ratio) * 100)}% ${metrics.compression.strategy.toUpperCase()}` : '';
 
-  const phase = busy && currentTool ? phaseFor(currentTool) : (busy ? 'working' : 'ready');
+  // One place decides what the run is doing, from the engine's own status plus
+  // the tool in flight. The footer reads it; nothing else describes state.
+  const doneAgents = agents.filter((lane) => lane.status === 'done').length;
+  const lastToolFailed = toolCards.length > 0 && toolCards[toolCards.length - 1]!.status === 'error';
+  const runInput = { status: engine.state.taskStatus, busy, tool: currentTool, awaitingApproval: approval !== null, lastToolFailed };
+  const stateWord = stateLabel(runState(runInput));
+  const detail = doingLine(runInput);
+  const stateColor = stateWord === 'failed'
+    ? PALETTE.error
+    : stateWord === 'done'
+      ? PALETTE.success
+      : stateWord === 'waiting for approval'
+        ? PALETTE.warn
+        : stateWord === 'ready'
+          ? PALETTE.muted
+          : modeAccent;
   const elapsedMs = busy && runStartedAt.current !== null ? Math.max(0, now - runStartedAt.current) : 0;
   const elapsed = busy
     ? (elapsedMs >= 60_000 ? `${Math.floor(elapsedMs / 60_000)}m${String(Math.floor((elapsedMs % 60_000) / 1000)).padStart(2, '0')}s` : `${Math.floor(elapsedMs / 1000)}s`)
     : '';
+  // Seconds and money are shown only when they were measured. A cost nobody
+  // priced is absent, not "$0"; the same for a token count nobody reported.
+  const costLine = (metrics.usage?.costUsd ?? 0) > 0 ? formatCost(metrics.usage?.costUsd ?? 0) : '';
+  const tokensIn = metrics.usage?.tokensIn ?? 0;
+  const tokensOut = metrics.usage?.tokensOut ?? 0;
+  const tokenLine = tokensIn > 0 || tokensOut > 0
+    ? [tokensIn > 0 ? `${compactTokens(tokensIn)} in` : '', tokensOut > 0 ? `${compactTokens(tokensOut)} out` : ''].filter(Boolean).join(' · ')
+    : '';
+  // The facts beside the state word, in priority order and fitted to the row,
+  // so the line never wraps: a state row that continues on a second line
+  // stops reading as one line. Mode and permissions come last because they
+  // are also on the session panel.
+  const stateFacts = fitKeys([
+    currentTool ?? '', detail, elapsed, costLine, tokenLine, contextLabel,
+    compression ? `saved ${compression}` : '',
+    metrics.remainingQuota !== undefined ? `quota ${metrics.remainingQuota}` : '',
+    agents.length > 0 ? `swarm ${doneAgents}/${agents.length}` : '',
+    `${mode} · ${mode === 'crazy' ? 'bypass' : PERM_LABEL[permMode]}`,
+  ].filter((part) => part !== ''), Math.max(0, contentWidth - stateWord.length - 3));
+
+  // Keys in priority order, fitted to the row. A narrow terminal shows fewer
+  // keys rather than half of one, and `? help` sits near the front because it
+  // is the key that explains the rest.
+  const legend = fitKeys([
+    'Enter send', '? help', `Ctrl+C ${busy ? 'cancel' : 'quit'}`, 'Ctrl+T expand',
+    'Ctrl+O models', `Ctrl+${modeKey} mode`, 'Shift+Tab perms', 'Ctrl+B panel',
+    'Ctrl+A sessions', 'Ctrl+J newline', 'Ctrl+Y copy',
+  ], contentWidth);
+
+  // What a pending edit would change, worked out once when the panel opens.
+  const approvalPreview = useMemo(() => {
+    if (approval === null || approval.tool !== 'write_file') return null;
+    const content = approval.input.content;
+    if (typeof content !== 'string') return null;
+    const path = typeof approval.input.path === 'string' ? approval.input.path : '(unnamed)';
+    const summary = lineDiff(approval.before, content, path);
+    const width = Math.max(10, contentWidth - 4);
+    // The diff gets what is left after the panel's own rows, the editor, the
+    // footer and the terminal's chrome. On an 80×24 screen that is a handful
+    // of rows; on a tall terminal it is the cap. A panel taller than the
+    // viewport is what makes Ink redraw over the transcript above it.
+    const budget = Math.max(4, Math.min(10, rows - 15));
+    const folded = foldRows(diffSegments(summary.text, width), budget);
+    return { path, change: changeLine(summary), tooLarge: summary.tooLarge, rows: folded.rows, hidden: folded.hidden, width };
+  }, [approval, contentWidth, rows]);
+
+  const savedRows = sessionRows(sessionsList, 8, Math.max(20, contentWidth - 4), now);
 
   const editorLayout = useMemo(() => layoutEditor(edit.value, edit.cursor, inputWidth), [edit.value, edit.cursor, inputWidth]);
   const liveThinkLines = useMemo(() => renderMarkdown(liveThink, contentWidth), [liveThink, contentWidth]);
@@ -1005,13 +1114,14 @@ export function TerminalInterface({ engine }: Props): React.ReactElement {
     editorLines: editorLayout.lines.length,
     toolCards: toolCards.length,
     todos: taskQueue.length,
-    wantHero: lines.length === 0 && !busy,
+    // While the approval panel is open it is the thing to read, so the home
+    // screen and the queue give way to it rather than pushing it off screen.
+    wantHero: lines.length === 0 && !busy && approval === null,
   });
   const liveBudget = view.liveLines;
   const liveThinkView = liveThinkLines.slice(-Math.max(2, Math.floor(liveBudget / 2)));
   const liveAnswerView = liveAnswerLines.slice(-liveBudget);
 
-  const doneAgents = agents.filter((lane) => lane.status === 'done').length;
 
   const panel = <SidebarPanel
     width={SIDEBAR_WIDTH}
@@ -1019,7 +1129,6 @@ export function TerminalInterface({ engine }: Props): React.ReactElement {
     mode={mode}
     perm={permMode}
     workspace={engine.state.workspace.root}
-    usage={{ tokensIn: metrics.usage?.tokensIn, tokensOut: metrics.usage?.tokensOut, costUSD: metrics.usage?.costUsd, requests: metrics.requestCount }}
     agents={agents}
     todos={taskQueue}
     skills={engine.skills.length}
@@ -1065,8 +1174,12 @@ export function TerminalInterface({ engine }: Props): React.ReactElement {
         {liveAnswerView.map((segments, index) => <SegmentText key={index} segments={segments} role="assistant" />)}
       </Box>}
 
-      {(view.toolCards > 0 ? toolCards.slice(-view.toolCards) : []).map((card) => {
+      {(view.toolCards > 0 ? toolCards.slice(-view.toolCards) : []).map((card, cardIndex, shown) => {
         const expanded = expandedTool === card.id;
+        // The newest finished call keeps three folded rows: its head, the
+        // count of what is hidden, and its last line. Older cards collapse to
+        // the head alone, so a run of twenty calls cannot fill the screen.
+        const showBody = expanded || (approval === null && cardIndex === shown.length - 1 && card.status !== 'running' && card.trail !== undefined);
         const status: ToolStatus = card.status === 'running' ? 'running' : card.status === 'error' ? 'error' : 'done';
         const statusColor = status === 'running' ? PALETTE.warn : status === 'error' ? PALETTE.error : PALETTE.success;
         const head = toolHead(
@@ -1086,7 +1199,7 @@ export function TerminalInterface({ engine }: Props): React.ReactElement {
           {/* Output hangs off a rule down its left edge rather than sitting in
               a box of its own: a full border around every result turns the
               transcript into a stack of crates. */}
-          {expanded && <Box
+          {showBody && <Box
             borderStyle="round"
             borderColor={statusColor}
             borderTop={false}
@@ -1096,12 +1209,12 @@ export function TerminalInterface({ engine }: Props): React.ReactElement {
             marginLeft={1}
             flexDirection="column"
           >
-            {renderToolBody(card, Math.max(10, contentWidth - 4), PALETTE)}
+            {renderToolBody(card, Math.max(10, contentWidth - 4), expanded ? 12 : 3, PALETTE)}
           </Box>}
         </Box>;
       })}
 
-      {sideMode === 'hidden' && agents.length > 0 && <Box flexDirection="column" borderStyle="round" borderColor={PALETTE.error} paddingX={2} marginTop={1}>
+      {sideMode === 'hidden' && agents.length > 0 && approval === null && <Box flexDirection="column" borderStyle="round" borderColor={PALETTE.error} paddingX={2} marginTop={1}>
         <Box justifyContent="space-between">
           <Text bold color={PALETTE.error}>swarm</Text>
           <Text dimColor>{doneAgents}/{agents.length} lanes done</Text>
@@ -1114,7 +1227,7 @@ export function TerminalInterface({ engine }: Props): React.ReactElement {
         })}
       </Box>}
 
-      {sideMode === 'hidden' && taskQueue.length > 0 && <Box flexDirection="column" borderStyle="round" borderColor={PALETTE.accent} paddingX={2} marginTop={1}>
+      {sideMode === 'hidden' && taskQueue.length > 0 && approval === null && <Box flexDirection="column" borderStyle="round" borderColor={PALETTE.accent} paddingX={2} marginTop={1}>
         <Box justifyContent="space-between">
           <Text bold color={PALETTE.accent}>plan</Text>
           <Text dimColor>{taskQueue.filter((item) => item.status === 'done').length}/{taskQueue.length} done</Text>
@@ -1132,11 +1245,15 @@ export function TerminalInterface({ engine }: Props): React.ReactElement {
       {sessionsOpen && <Box flexDirection="column" borderStyle="round" borderColor={PALETTE.info} paddingX={2} marginTop={1}>
         <Text bold color={PALETTE.info}>saved sessions</Text>
         <Text dimColor>up/down navigate · enter resume · esc close</Text>
-        {sessionsList.map((session, index) => (
-          <Text key={session.name} color={index === sessionsIndex ? PALETTE.info : undefined}>
-            {index === sessionsIndex ? '> ' : '  '}{session.name}{session.savedAt ? <Text dimColor>  ·  {session.savedAt}</Text> : null}
+        {savedRows.map((row, index) => (
+          <Text key={row.name} color={index === sessionsIndex ? PALETTE.info : undefined}>
+            {index === sessionsIndex ? '> ' : '  '}{row.name}
+            {row.when ? <Text dimColor>  ·  {row.when}</Text> : null}
+            {row.state ? <Text dimColor>  ·  {row.state}</Text> : null}
+            {row.cost ? <Text dimColor>  ·  {row.cost}</Text> : null}
           </Text>
         ))}
+        {savedRows[sessionsIndex] ? <Text dimColor>{clip(resumeHint(savedRows[sessionsIndex]!.name), Math.max(16, contentWidth - 6))}</Text> : null}
       </Box>}
 
       {pickerOpen && <Box flexDirection="column" borderStyle="round" borderColor={PALETTE.accent} paddingX={2} marginTop={1}>
@@ -1154,11 +1271,31 @@ export function TerminalInterface({ engine }: Props): React.ReactElement {
         })}
       </Box>}
 
-      {approval && <Box flexDirection="column" borderStyle="round" borderColor={PALETTE.warn} paddingX={2} marginTop={1}>
-        <Text bold color={PALETTE.warn}>approve {approval.tool}?</Text>
-        <Text dimColor>args: {clip(JSON.stringify(approval.input), contentWidth)}</Text>
+      {/* The approval panel says what will run, why it is being asked, and
+          what a file write would change. The old panel printed the raw JSON
+          arguments: enough to reconstruct the call if you knew the tool, and
+          not enough for anyone else. */}
+      {approval && <Box flexDirection="column" borderStyle="round" borderColor={PALETTE.warn} paddingX={1} marginTop={1}>
+        <Box justifyContent="space-between">
+          <Text bold color={PALETTE.warn}>waiting for approval</Text>
+          <Text dimColor>{approval.tool}</Text>
+        </Box>
+        <Text dimColor>why   {clip(approval.reason, Math.max(12, contentWidth - 8))}</Text>
+        <Text>what  {clip(approvalSubject(approval), Math.max(12, contentWidth - 8))}</Text>
+        {approvalPreview && <Box flexDirection="column" marginTop={1}>
+          <Text dimColor>{clip(`${approvalPreview.path} · ${approvalPreview.change}`, Math.max(12, contentWidth - 4))}</Text>
+          {approvalPreview.tooLarge
+            ? <Text color={PALETTE.warn}>the new content is too large to diff — this write replaces the file</Text>
+            : <>
+              <SegmentText segments={approvalPreview.rows[0] ?? []} role="tool" />
+              {approvalPreview.hidden > 0 ? <Text dimColor>{FOLD_MARK(approvalPreview.hidden)}</Text> : null}
+              {approvalPreview.rows.slice(1).map((segments, index) => <SegmentText key={`ap-${index}`} segments={segments} role="tool" />)}
+            </>}
+        </Box>}
         {approval.scopes.map((scope, index) => <Text key={scope.id} dimColor>  {index + 1} · {clip(scope.label, Math.max(12, contentWidth - 6))}</Text>)}
-        <Text dimColor>y allow once · n deny · t always allow · 1–{approval.scopes.length} pick a trust scope</Text>
+        <Text dimColor>{fitKeys([
+          'y approve once', 'a approve for this session', 'n or esc deny', `1–${approval.scopes.length} trust`,
+        ], Math.max(20, contentWidth - 4))}</Text>
       </Box>}
 
       {layoutDebug && <Box flexDirection="column" borderStyle="round" borderColor={PALETTE.muted} paddingX={2} marginTop={1}>
@@ -1175,30 +1312,19 @@ export function TerminalInterface({ engine }: Props): React.ReactElement {
           : editorLayout.lines.map((text, index) => <Text key={index} color={modeAccent}>{index === 0 ? '> ' : '  '}{text}</Text>)}
       </Box>
 
-      {kitty !== null && <Text dimColor>{kitty ? 'kitty protocol active — Shift+Enter makes a new line' : 'this terminal can\'t distinguish Shift+Enter from Enter — use Ctrl+J for a new line'}</Text>}
+      {/* One short line, not a wrapped paragraph: this hint used to be two
+          rows at 80 columns and pushed the footer off the screen. */}
+      {kitty !== null && <Text dimColor>{clip(kitty ? 'Shift+Enter inserts a newline' : 'Ctrl+J inserts a newline', contentWidth)}</Text>}
 
-      <Box flexDirection="column">
-        <Box justifyContent="space-between">
-          <Text color={busy ? modeAccent : PALETTE.muted}>{busy && <Spinner type="line" />}{busy ? ' ' : ''}{phase}{elapsed ? ` · ${elapsed}` : ''}{agents.length > 0 ? ` · swarm ${doneAgents}/${agents.length}` : ''}</Text>
-          <Text color={PALETTE.muted}>
-            <Text color={modeAccent}>{mode}</Text>
-            <Text> · </Text>
-            <Text color={mode === 'crazy' ? PALETTE.error : PERM_COLOR(permMode)}>{mode === 'crazy' ? 'bypass' : PERM_LABEL[permMode]}</Text>
-            <Text> · {engine.state.activeModel}</Text>
-            {metrics.fallback.activeProvider ? <Text> · via {metrics.fallback.activeProvider}</Text> : null}
-            {contextLabel ? <Text color={meterColor}> · {contextLabel}</Text> : null}
-          </Text>
-        </Box>
-        {/* The full hint wraps once the panel takes its share of the width,
-            and a wrapped hint collides with the compression note beside it —
-            "Shift+Ta" then "saved 28%" on the same row. Drop to the keys that
-            are hardest to guess rather than letting it break. */}
-        <Box justifyContent="space-between">
-          <Text dimColor>{sideMode === 'split'
-            ? `Ctrl+B panel · Ctrl+${modeKey} mode · Ctrl+C ${busy ? 'cancel' : 'quit'} · /help`
-            : `Enter send · Ctrl+J newline · Ctrl+O models · Ctrl+${modeKey} mode · Shift+Tab perms · Ctrl+B panel · Ctrl+T tool · Ctrl+Y copy · Ctrl+C ${busy ? 'cancel' : 'quit'} · /help`}</Text>
-          {compression ? <Text dimColor>saved {compression}{metrics.remainingQuota !== undefined ? ` · quota ${metrics.remainingQuota}` : ''}</Text> : null}
-        </Box>
+      {/* One footer. It used to be two rows of competing facts — a left half
+          naming a phase and a right half naming the model, both repeating what
+          the sidebar showed. Now it is the state line and the key legend. */}
+      <Box flexDirection="column" marginTop={1}>
+        <Text>
+          <Text color={stateColor} bold>{busy ? <><Spinner type="line" />{' '}</> : null}{stateWord}</Text>
+          {stateFacts ? <Text dimColor>{` · ${stateFacts}`}</Text> : null}
+        </Text>
+        <Text dimColor>{legend}</Text>
       </Box>
     </Box>
     {sideMode === 'split' && <Box marginLeft={1}>{panel}</Box>}

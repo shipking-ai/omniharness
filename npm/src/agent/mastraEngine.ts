@@ -54,6 +54,18 @@ export interface ApprovalAction {
   input: Record<string, unknown>;
   /** Most specific first (exact command → prefix → whole tool). */
   scopes: readonly ApprovalScope[];
+  /**
+   * Why a human is being asked, in words the panel can print: which risk the
+   * call carries and which gate stopped it. Read-only, and the only place the
+   * reason is decided — the UI does not guess at it.
+   */
+  reason: string;
+  /**
+   * The current content of the file an edit would replace, or undefined when
+   * the file does not exist yet. Present so the approval panel can show the
+   * change instead of asking someone to read the new content blind.
+   */
+  before?: string;
 }
 
 export interface ApprovalResolution {
@@ -372,6 +384,24 @@ export async function createMastraEngine(config: MastraEngineConfig): Promise<Ma
     previewChild = null;
   }
 
+  /**
+   * The current content of a file an edit would replace.
+   *
+   * Read-only, and read before the call is approved: without it the panel can
+   * only show the new content, which tells a person nothing about what their
+   * file loses. A missing or unreadable file is undefined, not an empty string
+   * — "this would create a file" and "this would empty a file" are different
+   * answers. The read is bounded by the same path rules as the write itself.
+   */
+  async function readBeforeEdit(root: string, path: unknown): Promise<string | undefined> {
+    if (typeof path !== 'string' || path === '') return undefined;
+    try {
+      return await readFile(resolve(root, path), 'utf8');
+    } catch {
+      return undefined;
+    }
+  }
+
   /** Trust scopes offered for a call, most specific first. */
   function scopesFor(tool: string, input: Record<string, unknown>): ApprovalScope[] {
     if (tool === 'run_command') {
@@ -400,8 +430,14 @@ export async function createMastraEngine(config: MastraEngineConfig): Promise<Ma
       const scopes = scopesFor(call.function.name, parsed);
       const trusted = scopes.some((scope) => trustRules.has(scope.id));
       if (!trusted) {
+        // The reason and the file's current content are read here, once, and
+        // handed to the panel: the UI renders them, it does not work them out.
+        const reason = effectivePerm === 'ask'
+          ? `high-risk ${call.function.name} call — manual approval mode`
+          : `high-risk ${call.function.name} call — accept-edits covers file writes only`;
+        const before = call.function.name === 'write_file' ? await readBeforeEdit(state.workspace.root, parsed.path) : undefined;
         emit({ type: 'approval_requested', tool: call.function.name, input: parsed });
-        const decision = await approvalHandler({ tool: call.function.name, input: parsed, scopes });
+        const decision = await approvalHandler({ tool: call.function.name, input: parsed, scopes, reason, before });
         if (decision.trust) trustRules.add(decision.trust);
         if (!decision.approved) return 'user denied this tool call';
       }

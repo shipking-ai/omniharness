@@ -109,20 +109,23 @@ for (const [width, layout] of [[120, 'split'], [80, 'replace']] as const) {
   });
 }
 
-test('the panel reports only what the gateway measured', async () => {
-  // Nothing has been reported yet: the request count is the client's own, so
-  // it shows; a token count or a cost would be a number nobody computed.
+// The panel used to carry its own usage rows — tokens, cost, calls — beside a
+// footer that carried none. The two answered the same question twice, so the
+// footer now owns them and the panel holds only what describes the session.
+// What matters is unchanged: a figure nobody measured is never shown.
+test('spend and tokens are reported once, by the footer, and only when measured', async () => {
   let out = await screen(120, true);
-  assert.ok(out.includes('calls'), 'request count is measured and should show');
   assert.ok(!out.includes(' in'), 'must not claim a context size before a reply reported one');
   assert.ok(!out.includes('out'), 'must not claim an output token count');
   assert.ok(!/\$\d/.test(out), 'must not claim a cost');
 
-  // Once OmniRoute's cost-telemetry has been read, all three rows are real.
+  // Once OmniRoute's cost-telemetry has been read, all three are real — and
+  // each appears on exactly one line.
   out = await screen(120, true, { contextTokens: 12_400, tokensIn: 12_400, tokensOut: 340, costUsd: 0.0034 });
-  assert.ok(out.includes('12k in'), 'context tokens were reported and should show');
-  assert.ok(out.includes('340 out'), 'output tokens were reported and should show');
-  assert.ok(out.includes('$0.0034'), 'spend was reported and should show');
+  for (const fact of ['12k in', '340 out', '$0.0034']) {
+    const lines = out.split('\n').filter((line) => line.includes(fact));
+    assert.equal(lines.length, 1, `${fact} should be on one line, found ${lines.length}:\n${out}`);
+  }
 });
 
 test('toggling twice returns to the conversation', async () => {

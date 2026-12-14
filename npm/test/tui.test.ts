@@ -77,9 +77,10 @@ test('status line tells the user to use Ctrl+J when the kitty query is unanswere
   const instance = render(React.createElement(TerminalInterface, { engine: makeEngine() }), { stdin: asStdin(stdin), stdout: asStdout(stdout), stderr: asStdout(new FakeStdout()) });
   await sleep(450); // kitty detection timeout is 300ms; no answer arrives
   const text = stripAnsi(stdout.output);
-  assert.match(text, /can't distinguish Shift\+Enter from Enter/);
-  assert.match(text, /use Ctrl\+J for a new line/);
-  assert.doesNotMatch(text, /kitty protocol active/);
+  // One short line: the long explanation wrapped to two rows at 80 columns
+  // and pushed the footer off the screen.
+  assert.match(text, /Ctrl\+J inserts a newline/);
+  assert.doesNotMatch(text, /Shift\+Enter inserts a newline/);
   // Legacy mode-key fallback is advertised on non-kitty terminals.
   assert.match(text, /Ctrl\+E mode/);
   instance.unmount();
@@ -93,9 +94,8 @@ test('status line confirms kitty protocol when the terminal answers the query', 
   stdin.write('\x1b[?1u'); // kitty query answer: ESC[? flags u
   await sleep(50);
   const text = stripAnsi(stdout.output);
-  assert.match(text, /kitty protocol active/);
-  assert.match(text, /Shift\+Enter makes a new line/);
-  assert.doesNotMatch(text, /can't distinguish/);
+  assert.match(text, /Shift\+Enter inserts a newline/);
+  assert.doesNotMatch(text, /Ctrl\+J inserts a newline/);
   // Ctrl+M stays the mode key on kitty terminals.
   assert.match(text, /Ctrl\+M mode/);
   instance.unmount();
@@ -211,7 +211,7 @@ test('unmount denies a pending approval instead of leaving the run hanging', asy
   engine.setApprovalHandler = (handler) => { approvalHandler = handler; };
   const instance = render(React.createElement(TerminalInterface, { engine }), { stdin: asStdin(stdin), stdout: asStdout(stdout), stderr: asStdout(new FakeStdout()) });
   await sleep(40);
-  const pending = approvalHandler!({ tool: 'write_file', input: { path: 'a.txt' }, scopes: [] });
+  const pending = approvalHandler!({ tool: 'write_file', input: { path: 'a.txt' }, scopes: [], reason: 'test approval' });
   await sleep(40);
   instance.unmount();
   const result = await Promise.race([pending, sleep(120).then(() => 'timeout' as const)]);
