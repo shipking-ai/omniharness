@@ -8,7 +8,7 @@ import { listSessions, loadSnapshot, saveSnapshot, deleteSnapshot } from '../ses
 import { deleteAt, deleteBefore, insertAt, layoutEditor, lineEndAt, lineStartAt, moveHorizontal, moveVerticalWrapped, normalizePaste } from './editor.js';
 import { renderMarkdown, type MarkdownSegment } from './markdown.js';
 import { looksLikeDiff, diffSegments } from './diff.js';
-import { palette, type Palette } from './palette.js';
+import { palette } from './palette.js';
 import { capabilityLine, recentRows, shortenPath, twoColumn, type RecentSession } from './home.js';
 import { compactTokens, conversationWidth, formatCost, overflowCount, sidebarMode, SIDEBAR_WIDTH, todoRows } from './sidebar.js';
 import { clip } from './clip.js';
@@ -18,7 +18,7 @@ import { resumeHint, sessionRows } from './sessions.js';
 import { changeLine, lineDiff } from './diffpreview.js';
 import { fitKeys } from './legend.js';
 import { planViewport } from './viewport.js';
-import { statusMarker, toolHead, type ToolStatus } from './toolrow.js';
+import { toolRow, type ToolStatus } from './toolrow.js';
 import { contextMeter, meterBar, windowIndex, type WindowIndex } from './modelWindows.js';
 import { BEL, SYNC_QUERY, isSyncOutputReply, osc9Notify, osc52Copy, shouldNudgeOnFinish, wrapSynchronizedOutput } from './termcaps.js';
 import { KITTY_POP, KITTY_PUSH, KITTY_QUERY, isEncodedKey, isKittyQueryResponse, parseRawKey, type KeyAction } from './keys.js';
@@ -47,16 +47,11 @@ interface PickerItem { id: string; group: 'combos' | 'auto'; strategy?: string }
 
 const PALETTE = palette();
 
-/** Border / accent colour per working mode — the input frame changes with it. */
-const MODE_ACCENT: Record<AgentMode, string> = {
-  plan: PALETTE.info,
-  build: PALETTE.success,
-  research: PALETTE.accent,
-  crazy: PALETTE.error,
-};
-
-/** Distinct hues for swarm agents — identity, not severity. */
-const AGENT_COLORS = [PALETTE.accent, PALETTE.info, PALETTE.warn, PALETTE.success, 'magenta', PALETTE.error] as const;
+// There is no per-mode colour and no per-agent palette any more. Both were
+// identity by hue, and between them they spent six colours on a screen whose
+// only real signal is "this is the part to read". Mode and permissions are
+// words in a field, and a swarm lane is marked with a word like every other
+// finished (or failing) thing.
 
 function describeTarget(name: string, input: unknown): string {
   if (input && typeof input === 'object') {
@@ -101,7 +96,8 @@ const MODE_SEQ: AgentMode[] = ['plan', 'build', 'research', 'crazy'];
 
 const PERM_SEQ: PermissionMode[] = ['ask', 'acceptEdits', 'bypass'];
 const PERM_LABEL: Record<PermissionMode, string> = { ask: 'manual', acceptEdits: 'accept edits', bypass: 'bypass' };
-const PERM_COLOR = (p: PermissionMode): string => (p === 'bypass' ? PALETTE.error : p === 'acceptEdits' ? PALETTE.warn : PALETTE.muted);
+/** Only bypass is coloured: it is the one permission that removes a guard. */
+const PERM_COLOR = (p: PermissionMode): string => (p === 'bypass' ? PALETTE.warn : PALETTE.muted);
 
 /**
  * The widest the content is allowed to get, however wide the terminal is.
@@ -109,9 +105,6 @@ const PERM_COLOR = (p: PermissionMode): string => (p === 'bypass' ? PALETTE.erro
  * the end of it, and the chrome ends up further from what it describes.
  */
 const MAX_MEASURE = 100;
-
-/** Shown after an expanded tool head; the head reserves room for it. */
-const COLLAPSE_HINT = '   Ctrl+T collapse';
 
 const clamp = (value: number, min: number, max: number): number => Math.min(max, Math.max(min, value));
 const widthOf = (stdout: NodeJS.WriteStream): number => Math.max(48, stdout.columns ?? 80);
@@ -148,20 +141,20 @@ function labelFor(role: LineRole, model?: string, toolName?: string, fallback?: 
   }
 }
 
-function colorFor(role: LineRole, p: Palette = PALETTE): string {
-  switch (role) {
-    case 'user': return p.info;
-    case 'error': return p.error;
-    case 'thinking': return p.warn;
-    case 'tool': return p.muted;
-    default: return p.accent;
-  }
-}
+/**
+ * markdown.ts names its highlights by role (cyan for code and headings, blue
+ * for a link). The frame has one accent, so both land on it; green and red stay
+ * as they are, because those two mean added and removed.
+ */
+const TONE: Record<string, string | undefined> = { cyan: PALETTE.accent, blue: PALETTE.accent };
 
-function SegmentText({ segments, role }: { segments: readonly MarkdownSegment[]; role: LineRole }): React.ReactElement {
-  const base = role === 'thinking' ? PALETTE.warn : role === 'tool' ? PALETTE.muted : role === 'assistant' ? undefined : role === 'user' ? PALETTE.info : undefined;
-  return <Text color={base}>{segments.map((segment, index) => (
-    <Text key={index} bold={segment.bold} italic={segment.italic} strikethrough={segment.strikethrough} underline={segment.underline} dimColor={segment.dim} color={segment.color ?? base}>{segment.text}</Text>
+/**
+ * A run of styled text. Dim is the only tone a body has: colour is kept for
+ * verdicts, so a paragraph of prose is never a colour decision.
+ */
+function SegmentText({ segments, dim }: { segments: readonly MarkdownSegment[]; dim?: boolean }): React.ReactElement {
+  return <Text>{segments.map((segment, index) => (
+    <Text key={index} bold={segment.bold} italic={segment.italic} strikethrough={segment.strikethrough} underline={segment.underline} dimColor={segment.dim ?? dim} color={segment.color ? TONE[segment.color] ?? segment.color : undefined}>{segment.text}</Text>
   ))}</Text>;
 }
 
@@ -172,36 +165,30 @@ function SegmentText({ segments, role }: { segments: readonly MarkdownSegment[];
  * tail. A failing check prints its verdict in the last line, so the collapsed
  * card showed a wall of passing output and no reason for the failure. The fold
  * keeps the head, the last lines, and a count of what it left out.
+ *
+ * Everything here is output, so everything here is dim. A failed exit is the
+ * one line that earns a colour, because it is the one line that means "stop".
  */
-function renderToolBody(card: ToolCard, width: number, budget: number, p: Palette): React.ReactElement {
+function renderToolBody(card: ToolCard, width: number, budget: number): React.ReactElement {
   const trail = card.trail;
   if (!trail) return card.summary ? <Text dimColor>{clip(card.summary, width)}</Text> : <Text dimColor>(no output)</Text>;
   if (looksLikeDiff(trail)) {
-    const all = diffSegments(trail, width);
-    const folded = foldRows(all, budget);
+    const folded = foldRows(diffSegments(trail, width), budget);
     if (folded.hidden === 0) {
-      return <>{folded.rows.map((segments, index) => <SegmentText key={index} segments={segments} role="tool" />)}</>;
+      return <>{folded.rows.map((segments, index) => <SegmentText key={index} segments={segments} dim />)}</>;
     }
     return <>
-      <SegmentText segments={folded.rows[0] ?? []} role="tool" />
+      <SegmentText segments={folded.rows[0] ?? []} dim />
       <Text dimColor>{FOLD_MARK(folded.hidden)}</Text>
-      {folded.rows.slice(1).map((segments, index) => <SegmentText key={`t-${index}`} segments={segments} role="tool" />)}
+      {folded.rows.slice(1).map((segments, index) => <SegmentText key={`t-${index}`} segments={segments} dim />)}
     </>;
   }
   const folded = fold(trail, budget);
-  const rows = folded.rows;
-  if (card.name === 'write_file') {
-    return <>{rows.map((line, index) => <Text key={index} color={p.success}>{line.slice(0, width)}</Text>)}</>;
-  }
-  if (card.name === 'run_command') {
-    return <>{rows.map((line, index) => {
-      if (line.startsWith('…')) return <Text key={index} dimColor>{clip(line, width)}</Text>;
-      const exit = /^exit (\d+)/.exec(line);
-      const color = exit ? (exit[1] === '0' ? p.success : p.error) : undefined;
-      return <Text key={index} color={color} dimColor={color === undefined}>{line.slice(0, width)}</Text>;
-    })}</>;
-  }
-  return <>{rows.map((line, index) => <Text key={index} dimColor>{line.slice(0, width)}</Text>)}</>;
+  return <>{folded.rows.map((line, index) => {
+    const exit = card.name === 'run_command' ? /^exit (\d+)/.exec(line) : null;
+    const failed = exit !== null && exit[1] !== '0';
+    return <Text key={index} dimColor={!failed} color={failed ? PALETTE.error : undefined}>{line.slice(0, width)}</Text>;
+  })}</>;
 }
 
 /**
@@ -219,23 +206,44 @@ function approvalSubject(action: ApprovalAction): string {
 
 /**
  * One settled transcript entry, rendered exactly once into `<Static>` (native
- * scrollback). Label row + wrapped body; tool/error lines render literally,
- * everything else as markdown.
+ * scrollback): one gutter, one hierarchy, no frames.
+ *
+ * Your words are the bright ones and carry a `>` — nothing else in the
+ * transcript is set bold. The model's reply is plain body text under a dim
+ * byline, so the words read as the answer and the name reads as a footnote. A
+ * note the harness wrote about itself is one dim line. That is the whole
+ * hierarchy; before, every role had its own bullet and its own hue, which put
+ * four colours in a conversation that only has two speakers.
  */
-function TranscriptEntry({ line, width, fallbackModel }: { line: Line; width: number; fallbackModel: string }): React.ReactElement {
+function TranscriptEntry({ line, width, fallbackModel, gap }: { line: Line; width: number; fallbackModel: string; gap: boolean }): React.ReactElement {
+  if (line.role === 'user') {
+    const rows = wrap(line.text, Math.max(8, width - 2));
+    return <Box flexDirection="column" marginTop={1}>
+      {rows.map((text, index) => <Text key={index} bold>{index === 0 ? '> ' : '  '}{text}</Text>)}
+    </Box>;
+  }
+  if (line.role === 'tool') {
+    const rows = wrap(line.text, Math.max(8, width - 2));
+    return <Box flexDirection="column" marginTop={gap ? 1 : 0}>
+      {rows.map((text, index) => <Text key={index} dimColor>{index === 0 ? '· ' : '  '}{text}</Text>)}
+    </Box>;
+  }
+  if (line.role === 'error') {
+    const rows = wrap(line.text, Math.max(8, width - 2));
+    return <Box flexDirection="column" marginTop={1}>
+      {rows.map((text, index) => <Text key={index}>
+        {index === 0 ? <Text bold color={PALETTE.error}>FAIL </Text> : '     '}{text}
+      </Text>)}
+    </Box>;
+  }
   const baseLabel = labelFor(line.role, line.model, line.toolName, fallbackModel);
-  const label = line.role === 'assistant' && line.provider
-    ? `${baseLabel}  ·  via ${line.provider}${line.fallback ? ' (failover)' : ''}`
-    : baseLabel;
-  const asMarkdown = line.role !== 'tool' && line.role !== 'error';
-  const rows: MarkdownSegment[][] = asMarkdown
-    ? renderMarkdown(line.text, width)
-    : wrap(line.text, width).map((text) => [{ text }]);
-  const bullet = line.role === 'user' ? '>' : line.role === 'error' ? '!' : '-';
+  const byline = line.role === 'assistant' && line.provider
+    ? `${baseLabel} · via ${line.provider}${line.fallback ? ' (failover)' : ''}`
+    : line.role === 'thinking' ? 'thinking' : baseLabel;
   return <Box flexDirection="column" marginTop={1}>
-    <Text bold color={colorFor(line.role)}>{bullet} {label}</Text>
-    {rows.map((segments, index) => <SegmentText key={index} segments={segments} role={line.role} />)}
-    {line.saved ? <Text dimColor>  {line.saved}</Text> : null}
+    <Text dimColor>{byline}</Text>
+    {renderMarkdown(line.text, width).map((segments, index) => <SegmentText key={index} segments={segments} dim={line.role === 'thinking'} />)}
+    {line.saved ? <Text dimColor>{line.saved}</Text> : null}
   </Box>;
 }
 
@@ -274,29 +282,30 @@ function SidebarPanel(props: SidebarProps): React.ReactElement {
   const shownTodos = todoRows(todos, 6, inner - 2);
   const moreTodos = overflowCount(todos.length, shownTodos.length);
 
-  return <Box flexDirection="column" width={width} borderStyle="round" borderColor={PALETTE.muted} paddingX={1}>
-    <Text bold dimColor>session</Text>
+  // One hairline, not a frame: the panel is a column beside the conversation
+  // and the rule is the only thing that has to say so.
+  return <Box flexDirection="column" width={width} borderStyle="single" borderColor={PALETTE.muted} borderTop={false} borderBottom={false} borderRight={false} paddingLeft={1}>
+    <Text dimColor>session</Text>
     <Field label="model">{clip(model, value)}</Field>
-    <Field label="mode"><Text color={MODE_ACCENT[mode]}>{mode}</Text></Field>
+    <Field label="mode">{mode}</Field>
     <Field label="perms">
-      <Text color={mode === 'crazy' ? PALETTE.error : PERM_COLOR(perm)}>{mode === 'crazy' ? 'bypass' : PERM_LABEL[perm]}</Text>
+      <Text color={mode === 'crazy' ? PALETTE.warn : PERM_COLOR(perm)}>{mode === 'crazy' ? 'bypass' : PERM_LABEL[perm]}</Text>
     </Field>
     <Field label="cwd">{shortenPath(workspace, value)}</Field>
     {skills > 0 && <Field label="skills">{clip(plugins > 0 ? `${skills} · ${plugins} plugins` : String(skills), value)}</Field>}
 
     {agents.length > 0 && <Box flexDirection="column" marginTop={1}>
-      <Text bold dimColor>agents</Text>
-      {agents.slice(-6).map((lane, index) => <Text key={lane.id}>
-        <Text color={AGENT_COLORS[index % AGENT_COLORS.length]}>{lane.status === 'error' ? 'FAIL' : lane.status === 'done' ? 'ok  ' : '..  '}</Text>
+      <Text dimColor>agents</Text>
+      {agents.slice(-6).map((lane) => <Text key={lane.id}>
+        <Text color={lane.status === 'error' ? PALETTE.error : undefined} dimColor={lane.status !== 'error'}>{lane.status === 'error' ? 'FAIL' : lane.status === 'done' ? 'ok  ' : '..  '}</Text>
         <Text dimColor>{clip(lane.label, inner - 5)}</Text>
       </Text>)}
     </Box>}
 
     {shownTodos.length > 0 && <Box flexDirection="column" marginTop={1}>
-      <Text bold dimColor>plan</Text>
-      {shownTodos.map((row) => <Text key={row.title}>
-        <Text color={row.active ? PALETTE.accent : PALETTE.muted}>{row.marker} </Text>
-        <Text dimColor={!row.active}>{row.title}</Text>
+      <Text dimColor>plan</Text>
+      {shownTodos.map((row) => <Text key={row.title} dimColor={!row.active} color={row.active ? PALETTE.accent : undefined}>
+        {row.marker} {row.title}
       </Text>)}
       {moreTodos > 0 && <Text dimColor>+{moreTodos} more</Text>}
     </Box>}
@@ -349,33 +358,44 @@ export function Hero(props: HeroProps): React.ReactElement {
 
   // Values sit to the right of the label, so that is the room they actually get.
   const value = Math.max(8, inner - LABEL_WIDTH);
-  const capability = capabilityLine(skills, plugins, mcpTools);
+  // Whole parts, in order, while they fit. A value cut mid-word ("1 mcp…")
+  // looks like a rendering fault, not a fact, so the tail is dropped instead.
+  const withMcp = capabilityLine(skills, plugins, mcpTools);
+  const withoutMcp = capabilityLine(skills, plugins, 0);
+  const capability = withMcp.length <= value
+    ? withMcp
+    : withoutMcp.length <= value
+      ? withoutMcp
+      : (skills > 0 ? `${skills} skills` : '');
   const recent = recentRows(sessions, 4, Math.max(8, inner - 9));
 
-  const session = <Box flexDirection="column" borderStyle="round" borderColor={PALETTE.accent} paddingX={1} width={column}>
-    <Text bold color={PALETTE.accent}>omniharness {ownVersion()}</Text>
+  const session = <Box flexDirection="column" width={column}>
+    <Text bold>omniharness <Text dimColor>{ownVersion()}</Text></Text>
     <Box marginTop={1} flexDirection="column">
       <Field label="workspace">{shortenPath(workspace, value)}</Field>
       <Field label="gateway">{shortenPath(endpoint, value)}</Field>
       <Field label="model">{clip(model, value)}</Field>
-      <Field label="mode"><Text color={MODE_ACCENT[mode]}>{mode}</Text></Field>
+      <Field label="mode">{mode}</Field>
       <Field label="perms">
-        <Text color={mode === 'crazy' ? PALETTE.error : PERM_COLOR(perm)}>{mode === 'crazy' ? 'bypass' : PERM_LABEL[perm]}</Text>
+        <Text color={mode === 'crazy' ? PALETTE.warn : PERM_COLOR(perm)}>{mode === 'crazy' ? 'bypass' : PERM_LABEL[perm]}</Text>
       </Field>
       {capability !== '' && <Field label="loaded">{clip(capability, value)}</Field>}
     </Box>
   </Box>;
 
-  const aside = <Box flexDirection="column" width={column} marginLeft={wide ? 1 : 0} marginTop={wide ? 0 : 1}>
-    {recent.length > 0 && <Box flexDirection="column" borderStyle="round" borderColor={PALETTE.muted} paddingX={1} marginBottom={1}>
-      <Text bold dimColor>recent</Text>
+  // No frames on the home screen either. The two columns are held apart by the
+  // gap and the headings; a box around each one made the first thing you see a
+  // pair of crates.
+  const aside = <Box flexDirection="column" width={column} marginLeft={wide ? 2 : 0} marginTop={wide ? 0 : 1}>
+    {recent.length > 0 && <Box flexDirection="column" marginBottom={1}>
+      <Text dimColor>recent</Text>
       {recent.map((row) => <Text key={row.name}>
         <Text dimColor>{row.age.padEnd(8)}</Text>{row.name}
       </Text>)}
       <Text dimColor>/sessions for all</Text>
     </Box>}
-    <Box flexDirection="column" borderStyle="round" borderColor={PALETTE.muted} paddingX={1}>
-      <Text bold dimColor>keys</Text>
+    <Box flexDirection="column">
+      <Text dimColor>keys</Text>
       {/* Kept short enough to sit on one line in the narrow column: a wrapped
           key hint is harder to scan than no hint. */}
       <Text><Text color={PALETTE.accent}>{'Ctrl+E'.padEnd(LABEL_WIDTH)}</Text><Text dimColor>cycle mode</Text></Text>
@@ -385,14 +405,13 @@ export function Hero(props: HeroProps): React.ReactElement {
     </Box>
   </Box>;
 
-  return <Box flexDirection="column" marginBottom={1} width={outer}>
+  return <Box flexDirection="column" width={outer}>
     {/* flex-start so the shorter column does not stretch to the taller one
         and leave a tall empty frame. */}
     <Box flexDirection={wide ? 'row' : 'column'} alignItems="flex-start">
       {session}
       {aside}
     </Box>
-    <Box marginTop={1}><Text dimColor>describe the work and press enter</Text></Box>
   </Box>;
 }
 
@@ -1007,7 +1026,7 @@ export function TerminalInterface({ engine }: Props): React.ReactElement {
   }, [busy]);
 
   const modeKey = kitty === true ? 'M' : 'E';
-  const modeAccent = MODE_ACCENT[mode];
+  const modeAccent = PALETTE.accent;
   // On a wide terminal the UI used to stretch edge to edge, which puts the
   // input box and the text you are reading at opposite ends of the screen.
   // Hold the content to a readable measure and centre it instead; below that
@@ -1029,7 +1048,7 @@ export function TerminalInterface({ engine }: Props): React.ReactElement {
   // engine or a combo can land anywhere, and the window is that model's.
   const meter = contextMeter(contextTokens, metrics.fallback.model ?? engine.state.activeModel, metrics.fallback.activeProvider, windows);
   const meterColor = meter.zone === 'danger' ? PALETTE.error : meter.zone === 'warn' ? PALETTE.warn : PALETTE.muted;
-  const contextLabel = contextTokens > 0 ? `ctx ${meterBar(meter.fraction, 8)} ${Math.round(meter.fraction * 100)}%` : '';
+  const contextLabel = contextTokens > 0 ? `ctx [${meterBar(meter.fraction, 8)}] ${Math.round(meter.fraction * 100)}%` : '';
   const compression = metrics.compression.inputTokens > 0 ? `${Math.round((1 - metrics.compression.ratio) * 100)}% ${metrics.compression.strategy.toUpperCase()}` : '';
 
   // One place decides what the run is doing, from the engine's own status plus
@@ -1039,6 +1058,13 @@ export function TerminalInterface({ engine }: Props): React.ReactElement {
   const runInput = { status: engine.state.taskStatus, busy, tool: currentTool, awaitingApproval: approval !== null, lastToolFailed };
   const stateWord = stateLabel(runState(runInput));
   const detail = doingLine(runInput);
+  // The live line is on screen while the run is active, judged from the state
+  // word rather than the local busy flag. The flag lags the engine: a tool can
+  // already be in flight while it is still false, and the footer then named a
+  // state with no spinner beside it.
+  const live = stateWord === 'thinking' || stateWord === 'tool running'
+    || stateWord === 'verifying' || stateWord === 'repairing'
+    || stateWord === 'waiting for approval';
   const stateColor = stateWord === 'failed'
     ? PALETTE.error
     : stateWord === 'done'
@@ -1064,20 +1090,26 @@ export function TerminalInterface({ engine }: Props): React.ReactElement {
   // so the line never wraps: a state row that continues on a second line
   // stops reading as one line. Mode and permissions come last because they
   // are also on the session panel.
-  const stateFacts = fitKeys([
-    currentTool ?? '', detail, elapsed, costLine, tokenLine, contextLabel,
+  const idleFacts = fitKeys([
+    costLine, tokenLine, contextLabel,
     compression ? `saved ${compression}` : '',
     metrics.remainingQuota !== undefined ? `quota ${metrics.remainingQuota}` : '',
     agents.length > 0 ? `swarm ${doneAgents}/${agents.length}` : '',
     `${mode} · ${mode === 'crazy' ? 'bypass' : PERM_LABEL[permMode]}`,
   ].filter((part) => part !== ''), Math.max(0, contentWidth - stateWord.length - 3));
+  // While a run is live the line is the verb and the clock; mode and spend come
+  // back when it stops. Facts that never change are not news.
+  const liveFacts = fitKeys(
+    [costLine, tokenLine, contextLabel].filter((part) => part !== ''),
+    Math.max(0, contentWidth - 28),
+  );
 
   // Keys in priority order, fitted to the row. A narrow terminal shows fewer
   // keys rather than half of one, and `? help` sits near the front because it
   // is the key that explains the rest.
   const legend = fitKeys([
-    'Enter send', '? help', `Ctrl+C ${busy ? 'cancel' : 'quit'}`, 'Ctrl+T expand',
-    'Ctrl+O models', `Ctrl+${modeKey} mode`, 'Shift+Tab perms', 'Ctrl+B panel',
+    'Enter send', '? help', `Ctrl+${modeKey} mode`, `Ctrl+C ${busy ? 'cancel' : 'quit'}`,
+    'Ctrl+T expand', 'Ctrl+O models', 'Shift+Tab perms', 'Ctrl+B panel',
     'Ctrl+A sessions', 'Ctrl+J newline', 'Ctrl+Y copy',
   ], contentWidth);
 
@@ -1099,6 +1131,8 @@ export function TerminalInterface({ engine }: Props): React.ReactElement {
   }, [approval, contentWidth, rows]);
 
   const savedRows = sessionRows(sessionsList, 8, Math.max(20, contentWidth - 4), now);
+  // One name column, so the facts start on one vertical line down the list.
+  const savedNameWidth = savedRows.reduce((max, row) => Math.max(max, [...row.name].length), 0);
 
   const editorLayout = useMemo(() => layoutEditor(edit.value, edit.cursor, inputWidth), [edit.value, edit.cursor, inputWidth]);
   const liveThinkLines = useMemo(() => renderMarkdown(liveThink, contentWidth), [liveThink, contentWidth]);
@@ -1145,7 +1179,15 @@ export function TerminalInterface({ engine }: Props): React.ReactElement {
         view because its transcript is an in-layout scrollbox; the trade there
         is that its history is not in the terminal's own scrollback. */}
     <Static key={staticKey} items={lines}>
-      {(line, index) => <TranscriptEntry key={index} line={line} width={contentWidth} fallbackModel={engine.state.activeModel} />}
+      {(line, index) => <TranscriptEntry
+        key={index}
+        line={line}
+        width={contentWidth}
+        fallbackModel={engine.state.activeModel}
+        // A run of one-line notes (the help list) is one block. A blank line
+        // before every note turned a list into a column of paragraphs.
+        gap={index === 0 || lines[index - 1]?.role !== 'tool'}
+      />}
     </Static>
 
     {sideMode === 'replace' && <Box marginBottom={1}>{panel}</Box>}
@@ -1166,12 +1208,12 @@ export function TerminalInterface({ engine }: Props): React.ReactElement {
       />}
 
       {liveThink !== '' && <Box flexDirection="column" marginTop={1}>
-        <Text bold color={PALETTE.warn}>· thinking</Text>
-        {liveThinkView.map((segments, index) => <SegmentText key={index} segments={segments} role="thinking" />)}
+        <Text dimColor>thinking</Text>
+        {liveThinkView.map((segments, index) => <SegmentText key={index} segments={segments} dim />)}
       </Box>}
       {liveAnswer !== '' && <Box flexDirection="column" marginTop={1}>
-        <Text bold color={PALETTE.accent}>{engine.state.activeModel}</Text>
-        {liveAnswerView.map((segments, index) => <SegmentText key={index} segments={segments} role="assistant" />)}
+        <Text dimColor>{engine.state.activeModel}</Text>
+        {liveAnswerView.map((segments, index) => <SegmentText key={index} segments={segments} />)}
       </Box>}
 
       {(view.toolCards > 0 ? toolCards.slice(-view.toolCards) : []).map((card, cardIndex, shown) => {
@@ -1181,92 +1223,83 @@ export function TerminalInterface({ engine }: Props): React.ReactElement {
         // the head alone, so a run of twenty calls cannot fill the screen.
         const showBody = expanded || (approval === null && cardIndex === shown.length - 1 && card.status !== 'running' && card.trail !== undefined);
         const status: ToolStatus = card.status === 'running' ? 'running' : card.status === 'error' ? 'error' : 'done';
-        const statusColor = status === 'running' ? PALETTE.warn : status === 'error' ? PALETTE.error : PALETTE.success;
-        const head = toolHead(
-          card.name === 'run_command' ? '$' : toolVerb(card.name),
-          card.name === 'run_command' ? (card.target || '…') : card.target,
+        const row = toolRow(
+          card.name,
+          // The `$` is the icon for a command, so the row does not say it twice.
+          card.name === 'run_command' ? '' : toolVerb(card.name),
+          card.target,
+          status,
           contentWidth,
-          expanded ? COLLAPSE_HINT.length : 0,
         );
         return <Box key={card.id} flexDirection="column">
-          {/* Fixed-width status column, so the descriptions line up down the
-              page however the calls turned out. */}
+          {/* One row: icon, verb, argument, state at the right edge. No card,
+              no border — the indent under it is what groups the output with
+              the call that produced it. */}
           <Text>
-            <Text color={statusColor}>{statusMarker(status)}</Text>
-            <Text dimColor>{head}</Text>
-            {expanded ? <Text dimColor>{COLLAPSE_HINT}</Text> : null}
+            <Text dimColor>{row.icon} </Text>
+            <Text>{row.verb}</Text>
+            {row.arg ? <Text dimColor>{row.verb ? ` ${row.arg}` : row.arg}</Text> : null}
+            <Text>{row.pad}</Text>
+            <Text color={status === 'error' ? PALETTE.error : undefined} dimColor={status !== 'error'}>{row.state}</Text>
           </Text>
-          {/* Output hangs off a rule down its left edge rather than sitting in
-              a box of its own: a full border around every result turns the
-              transcript into a stack of crates. */}
-          {showBody && <Box
-            borderStyle="round"
-            borderColor={statusColor}
-            borderTop={false}
-            borderBottom={false}
-            borderRight={false}
-            paddingLeft={1}
-            marginLeft={1}
-            flexDirection="column"
-          >
-            {renderToolBody(card, Math.max(10, contentWidth - 4), expanded ? 12 : 3, PALETTE)}
+          {showBody && <Box flexDirection="column" paddingLeft={4}>
+            {renderToolBody(card, Math.max(10, contentWidth - 4), expanded ? 12 : 3)}
+            {expanded ? <Text dimColor>Ctrl+T collapse</Text> : null}
           </Box>}
         </Box>;
       })}
 
-      {sideMode === 'hidden' && agents.length > 0 && approval === null && <Box flexDirection="column" borderStyle="round" borderColor={PALETTE.error} paddingX={2} marginTop={1}>
-        <Box justifyContent="space-between">
-          <Text bold color={PALETTE.error}>swarm</Text>
-          <Text dimColor>{doneAgents}/{agents.length} lanes done</Text>
-        </Box>
-        {agents.map((lane, index) => {
-          const color = AGENT_COLORS[index % AGENT_COLORS.length];
+      {sideMode === 'hidden' && agents.length > 0 && approval === null && <Box flexDirection="column" marginTop={1}>
+        <Text><Text color={PALETTE.accent}>swarm</Text><Text dimColor>{` · ${doneAgents}/${agents.length} lanes done`}</Text></Text>
+        {agents.map((lane) => {
           const glyph = lane.status === 'done' ? 'ok' : lane.status === 'error' ? 'FAIL' : lane.status === 'working' ? '..' : '--';
           const detail = lane.note ?? (lane.label !== lane.id ? lane.label : lane.status);
-          return <Text key={lane.id} color={color}>{glyph} {lane.id}  <Text dimColor>{clip(detail, Math.max(12, contentWidth - 8))}</Text></Text>;
+          return <Text key={lane.id}>
+            <Text color={lane.status === 'error' ? PALETTE.error : undefined} dimColor={lane.status !== 'error'}>{glyph} </Text>
+            <Text>{lane.id}</Text><Text dimColor>{`  ${clip(detail, Math.max(12, contentWidth - 8))}`}</Text>
+          </Text>;
         })}
       </Box>}
 
-      {sideMode === 'hidden' && taskQueue.length > 0 && approval === null && <Box flexDirection="column" borderStyle="round" borderColor={PALETTE.accent} paddingX={2} marginTop={1}>
-        <Box justifyContent="space-between">
-          <Text bold color={PALETTE.accent}>plan</Text>
-          <Text dimColor>{taskQueue.filter((item) => item.status === 'done').length}/{taskQueue.length} done</Text>
-        </Box>
+      {sideMode === 'hidden' && taskQueue.length > 0 && approval === null && <Box flexDirection="column" marginTop={1}>
+        <Text><Text color={PALETTE.accent}>plan</Text><Text dimColor>{` · ${taskQueue.filter((item) => item.status === 'done').length}/${taskQueue.length} done`}</Text></Text>
         {taskQueue.slice(-6).map((item) => {
           // Two wide, matching the sidebar, so the titles start in one column.
           const marker = item.status === 'done' ? 'ok' : item.status === 'active' ? '> ' : '- ';
-          const color = item.status === 'done' ? PALETTE.success : item.status === 'active' ? PALETTE.accent : undefined;
-          return <Text key={item.id} color={color} dimColor={item.status === 'done'}>{marker} {clip(item.title, contentWidth - 4)}</Text>;
+          return <Text key={item.id} dimColor={item.status !== 'active'} color={item.status === 'active' ? PALETTE.accent : undefined}>{marker} {clip(item.title, contentWidth - 4)}</Text>;
         })}
       </Box>}
 
-      {engine.state.preview && <Text color={PALETTE.success}>preview live · {engine.state.preview.url}</Text>}
+      {engine.state.preview && <Text><Text color={PALETTE.accent}>preview</Text><Text dimColor> live · {engine.state.preview.url}</Text></Text>}
 
-      {sessionsOpen && <Box flexDirection="column" borderStyle="round" borderColor={PALETTE.info} paddingX={2} marginTop={1}>
-        <Text bold color={PALETTE.info}>saved sessions</Text>
-        <Text dimColor>up/down navigate · enter resume · esc close</Text>
+      {sessionsOpen && <Box flexDirection="column" marginTop={1}>
+        <Text><Text color={PALETTE.accent}>saved sessions</Text><Text dimColor> · up/down · enter resume · esc close</Text></Text>
         {savedRows.map((row, index) => (
-          <Text key={row.name} color={index === sessionsIndex ? PALETTE.info : undefined}>
-            {index === sessionsIndex ? '> ' : '  '}{row.name}
-            {row.when ? <Text dimColor>  ·  {row.when}</Text> : null}
-            {row.state ? <Text dimColor>  ·  {row.state}</Text> : null}
-            {row.cost ? <Text dimColor>  ·  {row.cost}</Text> : null}
+          <Text key={row.name} dimColor={index !== sessionsIndex} color={index === sessionsIndex ? PALETTE.accent : undefined}>
+            {index === sessionsIndex ? '> ' : '  '}{row.name.padEnd(savedNameWidth)}
+            {/* The facts are facts, in every row: only the selection is the accent. */}
+            {row.when ? <Text color={PALETTE.muted}>{`  ${row.when}`}</Text> : null}
+            {row.state ? <Text color={PALETTE.muted}>{` · ${row.state}`}</Text> : null}
+            {row.cost ? <Text color={PALETTE.muted}>{` · ${row.cost}`}</Text> : null}
           </Text>
         ))}
         {savedRows[sessionsIndex] ? <Text dimColor>{clip(resumeHint(savedRows[sessionsIndex]!.name), Math.max(16, contentWidth - 6))}</Text> : null}
       </Box>}
 
-      {pickerOpen && <Box flexDirection="column" borderStyle="round" borderColor={PALETTE.accent} paddingX={2} marginTop={1}>
-        <Text bold color={PALETTE.accent}>choose an OmniRoute model</Text>
-        <Text dimColor>up/down / j k navigate · enter select · esc close</Text>
+      {pickerOpen && <Box flexDirection="column" marginTop={1}>
+        <Text><Text color={PALETTE.accent}>models</Text><Text dimColor> · up/down · enter select · esc close</Text></Text>
         {pickerError && <Text color={PALETTE.error}>{clip(pickerError, contentWidth)}</Text>}
         {pickerItems.length === 0 && !pickerError && <Text dimColor>no models returned by OmniRoute.</Text>}
         {pickerItems.map((item, index) => {
           const header = index === 0 || pickerItems[index - 1]!.group !== item.group
-            ? <Text key={`h-${item.group}`} dimColor bold>{item.group === 'combos' ? 'your combos' : 'auto engine'}</Text>
+            ? <Text key={`h-${item.group}`} dimColor>{item.group === 'combos' ? 'your combos' : 'auto engine'}</Text>
             : null;
           return <Box key={item.id} flexDirection="column">{header}
-            <Text color={index === pickerIndex ? PALETTE.accent : undefined}>{index === pickerIndex ? '> ' : '  '}{item.id}{item.strategy ? <Text dimColor>  · {item.strategy}</Text> : null}{item.id === engine.state.activeModel ? '  *' : ''}</Text>
+            <Text dimColor={index !== pickerIndex} color={index === pickerIndex ? PALETTE.accent : undefined}>
+              {index === pickerIndex ? '> ' : '  '}{item.id}
+              {item.strategy ? <Text>{` · ${item.strategy}`}</Text> : null}
+              {item.id === engine.state.activeModel ? '  *' : ''}
+            </Text>
           </Box>;
         })}
       </Box>}
@@ -1275,55 +1308,65 @@ export function TerminalInterface({ engine }: Props): React.ReactElement {
           what a file write would change. The old panel printed the raw JSON
           arguments: enough to reconstruct the call if you knew the tool, and
           not enough for anyone else. */}
-      {approval && <Box flexDirection="column" borderStyle="round" borderColor={PALETTE.warn} paddingX={1} marginTop={1}>
-        <Box justifyContent="space-between">
-          <Text bold color={PALETTE.warn}>waiting for approval</Text>
-          <Text dimColor>{approval.tool}</Text>
-        </Box>
-        <Text dimColor>why   {clip(approval.reason, Math.max(12, contentWidth - 8))}</Text>
-        <Text>what  {clip(approvalSubject(approval), Math.max(12, contentWidth - 8))}</Text>
-        {approvalPreview && <Box flexDirection="column" marginTop={1}>
-          <Text dimColor>{clip(`${approvalPreview.path} · ${approvalPreview.change}`, Math.max(12, contentWidth - 4))}</Text>
-          {approvalPreview.tooLarge
-            ? <Text color={PALETTE.warn}>the new content is too large to diff — this write replaces the file</Text>
-            : <>
-              <SegmentText segments={approvalPreview.rows[0] ?? []} role="tool" />
-              {approvalPreview.hidden > 0 ? <Text dimColor>{FOLD_MARK(approvalPreview.hidden)}</Text> : null}
-              {approvalPreview.rows.slice(1).map((segments, index) => <SegmentText key={`ap-${index}`} segments={segments} role="tool" />)}
-            </>}
+      {approval && <Box flexDirection="column" marginTop={1}>
+        <Text><Text color={PALETTE.warn}>waiting for approval</Text><Text dimColor>{` · ${approval.tool}`}</Text></Text>
+        <Text><Text dimColor>{'  why   '}</Text>{clip(approval.reason, Math.max(12, contentWidth - 8))}</Text>
+        <Text><Text dimColor>{'  what  '}</Text>{clip(approvalSubject(approval), Math.max(12, contentWidth - 8))}</Text>
+        {approvalPreview && <Box flexDirection="column">
+          <Text dimColor>{clip(`  ${approvalPreview.path} · ${approvalPreview.change}`, Math.max(12, contentWidth - 4))}</Text>
+          <Box flexDirection="column" paddingLeft={4}>
+            {approvalPreview.tooLarge
+              ? <Text dimColor>the new content is too large to diff — this write replaces the file</Text>
+              : <>
+                <SegmentText segments={approvalPreview.rows[0] ?? []} dim />
+                {approvalPreview.hidden > 0 ? <Text dimColor>{FOLD_MARK(approvalPreview.hidden)}</Text> : null}
+                {approvalPreview.rows.slice(1).map((segments, index) => <SegmentText key={`ap-${index}`} segments={segments} dim />)}
+              </>}
+          </Box>
         </Box>}
-        {approval.scopes.map((scope, index) => <Text key={scope.id} dimColor>  {index + 1} · {clip(scope.label, Math.max(12, contentWidth - 6))}</Text>)}
+        {approval.scopes.map((scope, index) => <Text key={scope.id} dimColor>    {index + 1} · {clip(scope.label, Math.max(12, contentWidth - 6))}</Text>)}
         <Text dimColor>{fitKeys([
           'y approve once', 'a approve for this session', 'n or esc deny', `1–${approval.scopes.length} trust`,
         ], Math.max(20, contentWidth - 4))}</Text>
       </Box>}
 
-      {layoutDebug && <Box flexDirection="column" borderStyle="round" borderColor={PALETTE.muted} paddingX={2} marginTop={1}>
-        <Text bold dimColor>layout · {width}×{terminalRows} · Ctrl+L to hide</Text>
+      {layoutDebug && <Box flexDirection="column" marginTop={1}>
+        <Text dimColor>layout · {width}×{terminalRows} · Ctrl+L to hide</Text>
         <Text dimColor>static entries {lines.length} · live budget {liveBudget} · think {liveThinkLines.length} · answer {liveAnswerLines.length}</Text>
-        <Text dimColor>plan {taskQueue.length} · swarm {agents.length} · tool cards {toolCards.length} · editor rows {editorLayout.lines.length}</Text>
+        <Text dimColor>plan {taskQueue.length} · swarm {agents.length} · tool rows {toolCards.length} · editor rows {editorLayout.lines.length}</Text>
       </Box>}
 
       {queued && <Text color={PALETTE.warn}>queued · {clip(queued, Math.max(12, contentWidth - 12))}</Text>}
 
-      <Box borderStyle="round" borderColor={error ? PALETTE.error : modeAccent} paddingX={1} marginTop={1} flexDirection="column">
+      {/* A rule, not a box: the input is a line you write on, and a frame
+          around it made the emptiest part of the screen the loudest. */}
+      <Box flexDirection="column" marginTop={1}>
+        <Text dimColor>{'─'.repeat(Math.max(8, contentWidth))}</Text>
         {edit.value === ''
-          ? <Text color={modeAccent}>{'>'} <Text dimColor>{busy ? 'type to queue the next task' : 'describe the work and press enter'}</Text></Text>
-          : editorLayout.lines.map((text, index) => <Text key={index} color={modeAccent}>{index === 0 ? '> ' : '  '}{text}</Text>)}
+          ? <Text><Text color={error ? PALETTE.error : modeAccent}>{'>'}</Text> <Text dimColor>{busy ? 'type to queue the next task' : 'describe the work and press enter'}</Text></Text>
+          : editorLayout.lines.map((text, index) => <Text key={index}>{index === 0 ? <Text color={modeAccent}>{'> '}</Text> : '  '}{text}</Text>)}
       </Box>
 
       {/* One short line, not a wrapped paragraph: this hint used to be two
           rows at 80 columns and pushed the footer off the screen. */}
       {kitty !== null && <Text dimColor>{clip(kitty ? 'Shift+Enter inserts a newline' : 'Ctrl+J inserts a newline', contentWidth)}</Text>}
 
-      {/* One footer. It used to be two rows of competing facts — a left half
-          naming a phase and a right half naming the model, both repeating what
-          the sidebar showed. Now it is the state line and the key legend. */}
+      {/* One live line while working, one quiet line when it stops. The verb
+          says what is happening now and the clock says it is still happening;
+          mode, permissions and spend are not news during a run, so they come
+          back when it ends. */}
       <Box flexDirection="column" marginTop={1}>
-        <Text>
-          <Text color={stateColor} bold>{busy ? <><Spinner type="line" />{' '}</> : null}{stateWord}</Text>
-          {stateFacts ? <Text dimColor>{` · ${stateFacts}`}</Text> : null}
-        </Text>
+        {live
+          ? <Text>
+            <Text color={PALETTE.accent}><Spinner type="line" /></Text>
+            <Text>{` ${detail || stateWord}`}</Text>
+            {elapsed ? <Text dimColor>{` · ${elapsed}`}</Text> : null}
+            {liveFacts ? <Text dimColor>{` · ${liveFacts}`}</Text> : null}
+          </Text>
+          : <Text>
+            <Text color={stateColor}>{stateWord}</Text>
+            {idleFacts ? <Text dimColor>{` · ${idleFacts}`}</Text> : null}
+          </Text>}
         <Text dimColor>{legend}</Text>
       </Box>
     </Box>

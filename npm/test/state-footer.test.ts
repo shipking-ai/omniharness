@@ -146,9 +146,12 @@ test('the footer names the running tool state once, and shows the key legend', a
       screen.emit({ type: 'tool_start', tool: 'read_file', input: { path: 'src/a.ts' } });
       await sleep(80);
       const text = screen.text();
-      assert.equal(occurrences(text, 'tool running'), 1, `the state is not named once at ${width} columns:\n${text}`);
-      assert.match(text, /read_file/, 'the footer must name the tool');
-      assert.match(text, /reading files/, 'the footer must say what the tool is doing');
+      // The live line is the verb and the clock. It used to print the state
+      // word and the raw tool id beside it, which named the same moment three
+      // ways; the verb is the state now, and the id stays out of the frame.
+      assert.equal(occurrences(text, 'tool running'), 0, `the state word is printed beside the verb at ${width} columns:\n${text}`);
+      assert.doesNotMatch(text, /read_file/, 'the footer must name the work, not the tool id');
+      assert.match(text, /reading files/, 'the live line must say what the tool is doing');
       assert.match(text, /\? help/, 'the legend must be on screen');
       assert.match(text, /Ctrl\+. mode/, 'the legend must name the mode key');
     } finally {
@@ -235,8 +238,10 @@ test('the approval panel shows the change a file write would make', async () => 
     await sleep(90);
     const text = screen.text();
     assert.match(text, /src\/a\.ts/);
-    assert.match(text, /\+ line two changed/, 'the added line must be visible');
-    assert.match(text, /- line two/, 'the removed line must be visible');
+    // The marker sits hard against the line, as it does in a real diff; the
+    // old `+ ` prefix shifted every added line one column right of the code.
+    assert.match(text, /\+line two changed/, 'the added line must be visible');
+    assert.match(text, /-line two/, 'the removed line must be visible');
     assert.match(text, /\+1 -1|\+2 -1/, 'the panel must count the change');
   } finally {
     screen.stop();

@@ -57,11 +57,14 @@ const COLORS: Record<DiffLine['kind'], string | undefined> = {
   file: 'dim',
 };
 
+// The marker sits hard against the line, as it does in a real diff. The old
+// `'+ '` prefix shifted every added line one column right of the code it was
+// adding, so a diff of an indented block read as if it had been re-indented.
 const PREFIX: Record<DiffLine['kind'], string> = {
-  '+': '+ ',
-  '-': '- ',
+  '+': '+',
+  '-': '-',
   '@': '@ ',
-  ' ': '  ',
+  ' ': ' ',
   file: '',
 };
 
@@ -87,6 +90,10 @@ function renderLine(line: DiffLine, width: number): MarkdownSegment[][] {
 export function diffSegments(text: string, width: number): MarkdownSegment[][] {
   const out: MarkdownSegment[][] = [];
   for (const line of parseDiff(text).slice(0, 2000)) {
+    // `---`/`+++` name the file the diff is for, and every caller already
+    // shows the path on the row above. Two header lines per diff is noise in
+    // a place that only has room for the change.
+    if (line.kind === 'file') continue;
     out.push(...renderLine(line, width));
   }
   return out;

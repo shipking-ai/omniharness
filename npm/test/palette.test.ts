@@ -20,5 +20,7 @@ test('ANSI fallback uses named colors when COLORTERM is unsupported', () => {
   assert.equal(p.accent, 'blue');
   assert.equal(p.success, 'green');
   assert.equal(p.error, 'red');
-  assert.equal(p.info, 'cyan');
+  // One accent, so the fallback has no second highlight hue either: `info`
+  // is the accent, not a cyan that only exists to be a different colour.
+  assert.equal(p.info, p.accent);
 });

@@ -18,9 +18,11 @@ test('contextMeter zones follow the 70 / 90 thresholds', () => {
 });
 
 test('meterBar fills proportionally to the given cell count', () => {
-  assert.equal(meterBar(0, 10), '░'.repeat(10));
-  assert.equal(meterBar(1, 10), '█'.repeat(10));
-  assert.equal(meterBar(0.5, 10), `${'█'.repeat(5)}${'░'.repeat(5)}`);
+  // ASCII, not the block glyphs: those fell back to a dithered box in the
+  // terminal font, so the meter looked broken beside the words around it.
+  assert.equal(meterBar(0, 10), '-'.repeat(10));
+  assert.equal(meterBar(1, 10), '#'.repeat(10));
+  assert.equal(meterBar(0.5, 10), `${'#'.repeat(5)}${'-'.repeat(5)}`);
 });
 
 test('windowIndex keys the catalog by id and by the bare name after a provider prefix', () => {

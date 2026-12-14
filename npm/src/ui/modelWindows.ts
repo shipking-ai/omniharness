@@ -125,8 +125,14 @@ export function contextMeter(used: number, modelId: string | undefined, provider
   return { fraction, zone, window, used: safeUsed };
 }
 
-/** A compact `[████░░░░░░] 41%` style bar, `cells` wide. */
+/**
+ * A compact `[####------] 41%` style bar, `cells` wide.
+ *
+ * ASCII, not the block glyphs it used to be. In a terminal whose font lacks
+ * U+2588/U+2591 (Consolas does) the fallback draws them as a dithered box, so
+ * the meter read as a rendering fault next to the plain words around it.
+ */
 export function meterBar(fraction: number, cells = 10): string {
   const filled = Math.round(Math.min(1, Math.max(0, fraction)) * cells);
-  return `${'█'.repeat(filled)}${'░'.repeat(Math.max(0, cells - filled))}`;
+  return `${'#'.repeat(filled)}${'-'.repeat(Math.max(0, cells - filled))}`;
 }
