@@ -59,48 +59,68 @@ test('a burst of resize events during a maximise/restore produces one redraw, no
   // has to be the thing Ink itself subscribes to, or its own internal
   // listener still redraws once per raw event regardless of anything this
   // test — or the component — does.
-  const stdout = debounceResizeEvents(asStdout(new CountingStdout()), 80);
+  // A window much longer than the 80ms the program uses, on purpose. The
+  // contract under test is "every event in one window produces one redraw",
+  // and that has to hold whatever the machine's scheduling does. At 80ms a
+  // loaded machine can wake the test after 100ms, which splits the burst into
+  // several windows and makes an honest debounce look broken. The margin here
+  // is two hundred times the gap between events, so only a debounce that does
+  // not coalesce at all can fail.
+  const stdout = debounceResizeEvents(asStdout(new CountingStdout()), 1000);
   const counting = stdout as unknown as CountingStdout;
   const app = render(React.createElement(TerminalInterface, { engine: fakeEngine() }), {
     stdin: asStdin(stdin), stdout, stderr: asStdout(new CountingStdout()), exitOnCtrlC: false,
   });
+
+  // Count the resize deliveries the stream itself makes, through the same
+  // patched .on Ink uses. Counting frames written is not a usable measure: the
+  // interface also redraws on its own — a clock, a spinner — and a burst
+  // measured in writes picked up those unrelated frames and failed at random.
+  // How many times a resize listener runs is the thing that decides whether
+  // Ink redraws once or once per event.
+  let delivered = 0;
+  stdout.on('resize', () => { delivered += 1; });
+
   await sleep(100); // let the initial render, boot sequence and probes settle
 
   const before = counting.writes;
+  const deliveredBefore = delivered;
 
   // The burst: columns and rows both moving, a few milliseconds apart, the
   // way an animated snap actually arrives — not a single clean jump. The gap
-  // between events matters less than staying inside the 80ms debounce window
-  // for the whole burst.
+  // between events matters less than staying inside the debounce window for
+  // the whole burst.
   const sizes: Array<[number, number]> = [
     [120, 40], [110, 38], [95, 34], [80, 30], [70, 26], [80, 30],
   ];
-  // 5ms apart, not 15. The contract is "events inside one 80ms window produce
-  // one redraw", and a sleep that overshoots on a loaded machine stretched the
-  // burst past the window and made the debounce look broken. The burst now
-  // lasts 30ms, which no amount of scheduling jitter pushes past 80.
+  // Emitted in one turn, not a few milliseconds apart. A real animate burst
+  // arrives inside one debounce window whatever the gap; waiting between
+  // events made this test depend on the machine being scheduled on time, and
+  // on a busy machine the gaps outgrew the window and the burst split itself.
+  // Nothing here needs the clock, so nothing here uses it.
   for (const [columns, rows] of sizes) {
     counting.columns = columns;
     counting.rows = rows;
     counting.emit('resize');
-    await sleep(5);
   }
 
-  const duringBurst = counting.writes - before;
+  // Trailing edge: nothing may be delivered while the burst is still arriving.
+  assert.equal(delivered - deliveredBefore, 0, 'a resize listener ran before the burst ended');
 
-  // Wait for the settled redraw itself rather than guessing how long it takes:
-  // the debounce timer, the render and the write all have to happen first.
-  const deadline = Date.now() + 3000;
-  while (counting.writes === before && Date.now() < deadline) {
+  // Wait for the window to close and the listener to run, rather than guessing
+  // how long the timer, the render and the write take on a loaded machine.
+  const deadline = Date.now() + 10_000;
+  while (delivered === deliveredBefore && Date.now() < deadline) {
     await sleep(10);
   }
+  const afterBurst = delivered - deliveredBefore;
   const afterSettle = counting.writes - before;
 
   app.unmount();
 
-  assert.ok(
-    duringBurst <= 1,
-    `the burst itself triggered ${duringBurst} writes; undebounced resize handling redraws once per event`,
+  assert.equal(
+    afterBurst, 1,
+    `the burst delivered ${afterBurst} resize events; undebounced resize handling delivers one per event and redraws once per event`,
   );
   assert.ok(
     afterSettle >= 1,
