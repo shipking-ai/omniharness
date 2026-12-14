@@ -84,7 +84,9 @@ func newDesktopCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "desktop",
-		Short: "Open the harness in a desktop window",
+		Short: "Open the browser UI in a window of its own",
+		Example: `  omniharness desktop
+  omniharness desktop --width 1600 --height 1000`,
 		Long: `Starts the local server and opens the browser UI in its own window.
 
 This is a real window — no address bar, no tab strip, its own taskbar entry —

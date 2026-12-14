@@ -28,7 +28,9 @@ func newStatsCmd() *cobra.Command {
 	var jsonOut bool
 	cmd := &cobra.Command{
 		Use:   "stats",
-		Short: "Show usage across all sessions, by model and by tool",
+		Short: "Show what has been spent and which tools ran",
+		Example: `  omniharness stats
+  omniharness stats --json`,
 		Long: "Report what has actually been spent and run: totals across every " +
 			"session, then a breakdown per model and per tool.\n\n" +
 			"Every figure comes from recorded rows. A store with no runs in it " +

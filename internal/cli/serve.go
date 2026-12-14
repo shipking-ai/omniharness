@@ -24,8 +24,14 @@ func newServeCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "serve",
-		Short: "Run a local headless HTTP API",
-		Long: `Starts a loopback-only HTTP API for programmatic task submission and
+		Short: "Put the harness behind a page on this machine",
+		Example: `  omniharness serve
+  omniharness serve --port 20141`,
+		Long: `Serves the browser UI and the JSON API on a loopback address, on the same
+port. Only a browser on this machine can open it: the Host and Origin headers
+must both be loopback, and nothing else is accepted.
+
+Starts a loopback-only HTTP API for programmatic task submission and
 monitoring.
 
 Requests must address the loopback interface by name, and any Origin they

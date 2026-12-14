@@ -39,10 +39,13 @@ var rootOpts RootOptions
 func NewRootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "omniharness",
-		Short: "Agent orchestration above OmniRoute",
-		Long: `OmniHarness is an agent orchestration system that analyzes tasks, selects
-execution strategies, orchestrates capability-driven agents, and routes model
-execution through OmniRoute. It is local-first and headless-capable.`,
+		Short: "Plan a task, run it with agents, and show what happened",
+		Example: `  omniharness
+  omniharness run "fix the failing test in ./internal/task"
+  omniharness doctor --fix`,
+		Long: `OmniHarness plans a task, picks a strategy, runs it with agents and sends
+every model call through OmniRoute. It runs on this machine and keeps its own
+records.`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Version:       version.Short(), // cobra prefixes the program name itself
@@ -90,8 +93,9 @@ execution through OmniRoute. It is local-first and headless-capable.`,
 // attached to a terminal.
 func newStartCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:   "start",
-		Short: "Open the legacy Go cockpit (the supported terminal UI is npm install -g omniharness-cli)",
+		Use:     "start",
+		Short:   "Open the legacy Go cockpit in this terminal",
+		Example: `  omniharness start`,
 		Long: "Open the legacy Go cockpit in this terminal.\n\n" +
 			"The supported terminal UI is the npm package: npm install -g omniharness-cli,\n" +
 			"then run `omniharness`. This command authenticates the same way and opens\n" +
@@ -105,8 +109,9 @@ func newStartCmd() *cobra.Command {
 
 func newTUISubCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:   "tui",
-		Short: "Open the legacy Go cockpit (install omniharness-cli for the supported TUI)",
+		Use:     "tui",
+		Short:   "Open the legacy Go cockpit in this terminal",
+		Example: `  omniharness tui`,
 		Long: "Open the legacy Go cockpit.\n\n" +
 			"The terminal UI people install is the npm package:\n" +
 			"npm install -g omniharness-cli, then run `omniharness`.",

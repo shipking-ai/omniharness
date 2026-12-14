@@ -38,7 +38,9 @@ func comboCatalog(ctx context.Context, cfg config.Config) ([]combo.Option, bool,
 func newStackCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "stack",
-		Short: "Choose the model combo the harness routes through",
+		Short: "List the model combos and show the one in use",
+		Example: `  omniharness stack
+  omniharness stack set auto/best`,
 		Long: "Choose the model combo the harness routes through. A combo is\n" +
 			"either an OmniRoute auto/* routing combo (resolves to whatever\n" +
 			"provider is provisioned) or a specific provider/model id.",
@@ -71,9 +73,10 @@ func newStackCmd() *cobra.Command {
 	}
 	cmd.AddCommand(
 		&cobra.Command{
-			Use:   "show",
-			Short: "Show the configured model combo",
-			Args:  cobra.NoArgs,
+			Use:     "show",
+			Short:   "Show the combo a run would use",
+			Example: `  omniharness stack show`,
+			Args:    cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, args []string) error {
 				cfg, err := loadConfig()
 				if err != nil {
@@ -101,8 +104,13 @@ func newStackCmd() *cobra.Command {
 		},
 		&cobra.Command{
 			Use:   "set <combo>",
-			Short: "Set the model combo (persisted to the config file)",
-			Args:  cobra.ExactArgs(1),
+			Short: "Change the combo and save it to the config",
+			Example: `  omniharness stack set auto/best
+  omniharness stack set openai/gpt-5`,
+			Long: `Checks the id against the live catalog when the gateway answers, then writes
+it to the config file. An auto/* id is accepted even when the catalog has not
+listed it yet.`,
+			Args: cobra.ExactArgs(1),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				id := args[0]
 				path := configPath()
