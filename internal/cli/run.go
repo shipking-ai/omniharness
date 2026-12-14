@@ -300,7 +300,9 @@ func shortID(id string) string {
 func printTaskResult(tsk *task.Task) {
 	fmt.Println()
 	fmt.Println("── task result ───────────────────────────────")
-	fmt.Printf("session:  %s\n", tsk.SessionID)
+	// The session id appears once, in the summary's resume line, which is also
+	// the line someone can act on. Printing it here too said the same thing
+	// twice and gave the reader two places to copy it from.
 	fmt.Printf("task:     %s\n", tsk.ID)
 	fmt.Printf("status:   %s\n", tsk.Status)
 	fmt.Printf("strategy: %s\n", tsk.Strategy)
