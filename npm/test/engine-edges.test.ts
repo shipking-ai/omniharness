@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import { test } from 'node:test';
-import { createMastraEngine } from '../src/agent/mastraEngine.js';
+import { createMastraEngine } from '../src/agent/agentLoop.js';
 import { listenOnFreePort } from './localserver.js';
 
 function toSSE(payload: Record<string, unknown>): string {

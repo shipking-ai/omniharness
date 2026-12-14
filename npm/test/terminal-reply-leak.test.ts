@@ -6,7 +6,7 @@ import { render } from 'ink';
 
 import { TerminalInterface } from '../src/ui/terminalInterface.js';
 import { SYNC_BEGIN, SYNC_END } from '../src/ui/termcaps.js';
-import type { MastraEngine } from '../src/agent/mastraEngine.js';
+import type { MastraEngine } from '../src/agent/agentLoop.js';
 import { asStdin, asStdout } from './streams.js';
 
 class FakeStdin extends PassThrough {

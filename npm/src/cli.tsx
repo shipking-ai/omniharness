@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import React from 'react';
 import { render } from 'ink';
-import { createMastraEngine } from './agent/mastraEngine.js';
+import { createMastraEngine } from './agent/agentLoop.js';
 import { TerminalInterface } from './ui/terminalInterface.js';
 import { ownVersion, runUpdate } from './update.js';
 import { readActiveCombo } from './config/settings.js';

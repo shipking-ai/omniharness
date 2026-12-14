@@ -9,7 +9,7 @@ import { PassThrough, Writable } from 'node:stream';
 import React from 'react';
 import { render } from 'ink';
 import { TerminalInterface } from '../src/ui/terminalInterface.js';
-import type { HarnessEvent, MastraEngine } from '../src/agent/mastraEngine.js';
+import type { HarnessEvent, MastraEngine } from '../src/agent/agentLoop.js';
 
 class FakeStdin extends PassThrough {
   isTTY = true;

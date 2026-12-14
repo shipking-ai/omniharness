@@ -4,7 +4,7 @@ import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import { beforeEach, afterEach, test } from 'node:test';
 import { readActiveCombo, saveActiveCombo } from '../src/config/settings.js';
-import { createMastraEngine } from '../src/agent/mastraEngine.js';
+import { createMastraEngine } from '../src/agent/agentLoop.js';
 
 let dir: string;
 const original = process.env.OMNIHARNESS_CONFIG_DIR;

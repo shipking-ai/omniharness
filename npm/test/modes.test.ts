@@ -9,9 +9,9 @@ import { listenOnFreePort } from './localserver.js';
 import { PassThrough, Writable } from 'node:stream';
 import React from 'react';
 import { render } from 'ink';
-import { createMastraEngine } from '../src/agent/mastraEngine.js';
+import { createMastraEngine } from '../src/agent/agentLoop.js';
 import { TerminalInterface } from '../src/ui/terminalInterface.js';
-import type { MastraEngine } from '../src/agent/mastraEngine.js';
+import type { MastraEngine } from '../src/agent/agentLoop.js';
 import type { AgentMode } from '../src/types/index.js';
 
 // --- minimal SSE gateway -----------------------------------------------------

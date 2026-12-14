@@ -13,7 +13,7 @@ import {
   renderCommandBody,
 } from '../src/plugins.js';
 import { skillKind } from '../src/skills.js';
-import { createMastraEngine } from '../src/agent/mastraEngine.js';
+import { createMastraEngine } from '../src/agent/agentLoop.js';
 import http from 'node:http';
 import { listenOnFreePort } from './localserver.js';
 

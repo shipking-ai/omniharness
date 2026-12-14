@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import { test } from 'node:test';
-import { createMastraEngine, type HarnessEvent } from '../src/agent/mastraEngine.js';
+import { createMastraEngine, type HarnessEvent } from '../src/agent/agentLoop.js';
 import { listenOnFreePort } from './localserver.js';
 
 interface ResponseEnvelope { choices?: Array<{ finish_reason?: string; message?: Record<string, unknown> }> }

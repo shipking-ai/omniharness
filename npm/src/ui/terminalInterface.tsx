@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Static, Text, useApp, useInput, useStdin, useStdout } from 'ink';
 import Spinner from 'ink-spinner';
-import type { MastraEngine, HarnessEvent, ApprovalAction, ApprovalResolution } from '../agent/mastraEngine.js';
+import type { MastraEngine, HarnessEvent, ApprovalAction, ApprovalResolution } from '../agent/agentLoop.js';
 import type { AgentMode, HarnessMessage, PermissionMode, TodoItem } from '../types/index.js';
 import { appendPromptHistory, loadPromptHistory } from '../promptHistory.js';
 import { listSessions, loadSnapshot, saveSnapshot, deleteSnapshot } from '../sessionList.js';

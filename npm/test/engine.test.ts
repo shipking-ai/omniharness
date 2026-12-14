@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import os from 'node:os';
 import { test } from 'node:test';
-import { createMastraEngine } from '../src/agent/mastraEngine.js';
+import { createMastraEngine } from '../src/agent/agentLoop.js';
 import { listenOnFreePort } from './localserver.js';
 
 test('run() introduces OmniHarness in a system message and reports the answering model', async () => {

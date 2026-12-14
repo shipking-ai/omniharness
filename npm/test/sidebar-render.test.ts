@@ -5,7 +5,7 @@ import React from 'react';
 import { render } from 'ink';
 
 import { TerminalInterface } from '../src/ui/terminalInterface.js';
-import type { MastraEngine } from '../src/agent/mastraEngine.js';
+import type { MastraEngine } from '../src/agent/agentLoop.js';
 import { asStdin, asStdout } from './streams.js';
 
 class FakeStdin extends PassThrough {
