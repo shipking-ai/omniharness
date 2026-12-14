@@ -77,7 +77,7 @@ cd npm && npm run dev         # the npm terminal UI
 - `go test ./...` — 28 packages pass
 - `scripts/check-versions.sh` — pass
 - `npm run typecheck` — pass
-- `npm test` — pass (see the three consecutive runs in the handover note)
+- `npm test` — pass, three runs in a row: 328 passed / 0 failed each
 
 ## Not verified
 
