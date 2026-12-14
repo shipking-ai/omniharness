@@ -6,6 +6,7 @@
 package gateway
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -109,20 +111,9 @@ type ChatRequest struct {
 // run unable to name the provider that answered, and let the caller put a
 // price-table estimate where the real charge belonged.
 type ChatResponse struct {
-	Choices []struct {
-		Index        int     `json:"index"`
-		Message      Message `json:"message"`
-		FinishReason string  `json:"finish_reason"`
-	} `json:"choices"`
-	Usage struct {
-		PromptTokens     int64 `json:"prompt_tokens"`
-		CompletionTokens int64 `json:"completion_tokens"`
-		TotalTokens      int64 `json:"total_tokens"`
-	} `json:"usage"`
-	Error *struct {
-		Message string `json:"message"`
-		Type    string `json:"type"`
-	} `json:"error,omitempty"`
+	Choices []Choice  `json:"choices"`
+	Usage   Usage     `json:"usage"`
+	Error   *APIError `json:"error,omitempty"`
 
 	// Provider is the route that answered, from X-OmniRoute-Provider, or the
 	// provider part of X-OmniRoute-Decision when that header is the only one.
@@ -141,6 +132,26 @@ type ChatResponse struct {
 	// Attempts is how many upstream attempts the gateway needed, from
 	// X-OmniRoute-Fallback-Attempts.
 	Attempts int
+}
+
+// Choice is one completion candidate.
+type Choice struct {
+	Index        int     `json:"index"`
+	Message      Message `json:"message"`
+	FinishReason string  `json:"finish_reason"`
+}
+
+// Usage is the token accounting the gateway reports for one call.
+type Usage struct {
+	PromptTokens     int64 `json:"prompt_tokens"`
+	CompletionTokens int64 `json:"completion_tokens"`
+	TotalTokens      int64 `json:"total_tokens"`
+}
+
+// APIError is an error envelope some gateways return with a 200 status.
+type APIError struct {
+	Message string `json:"message"`
+	Type    string `json:"type"`
 }
 
 // Client talks to an OmniRoute server.
@@ -224,6 +235,195 @@ func (c *Client) Chat(ctx context.Context, req ChatRequest) (*ChatResponse, erro
 		return nil, c.errf(KindServer, resp.StatusCode, "%s", out.Error.Message)
 	}
 	readRouteHeaders(resp.Header, &out)
+	return &out, nil
+}
+
+// ChatStream performs a chat completion with streaming enabled and hands each
+// piece of assistant text to onText as it arrives, so a caller can show the
+// reply while the model is still producing it. It returns the assembled reply,
+// with the same route and cost fields Chat fills in.
+//
+// A server that will not stream — an older gateway, a route that cannot — is
+// not a failure: the request is retried once without stream, and the caller
+// gets the same shape either way. Only a status that means the fallback cannot
+// help is reported with the error the non-streaming path would give.
+func (c *Client) ChatStream(ctx context.Context, req ChatRequest, onText func(string)) (*ChatResponse, error) {
+	streamReq := req
+	streamReq.Stream = true
+	body, err := json.Marshal(streamReq)
+	if err != nil {
+		return nil, c.errf(KindBadRequest, 0, "encode request: %v", err)
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint+"/chat/completions", bytes.NewReader(body))
+	if err != nil {
+		return nil, c.errf(KindNetwork, 0, "build request: %v", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Accept", "text/event-stream")
+	if c.apiKey != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
+	}
+	resp, err := c.http.Do(httpReq)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, c.errf(KindTimeout, 0, "request timed out")
+		}
+		return nil, c.errf(KindNetwork, 0, "%v", err)
+	}
+
+	if resp.StatusCode == http.StatusOK && isEventStream(resp.Header) {
+		defer resp.Body.Close()
+		return c.readStream(resp, onText)
+	}
+
+	// Not a stream. A 200 here is a server that ignored stream:true and sent
+	// the whole completion as JSON, which is a correct answer; anything else
+	// may still succeed without stream, so try that before giving up.
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	resp.Body.Close()
+	if readErr != nil {
+		return nil, c.errf(KindNetwork, 0, "read response: %v", readErr)
+	}
+	if resp.StatusCode == http.StatusOK {
+		var out ChatResponse
+		if err := json.Unmarshal(raw, &out); err != nil {
+			return nil, c.errf(KindBadRequest, 0, "decode response: %v", err)
+		}
+		readRouteHeaders(resp.Header, &out)
+		return &out, nil
+	}
+	if !streamFallbackStatus(resp.StatusCode) {
+		msg := strings.TrimSpace(string(raw))
+		if len(msg) > 500 {
+			msg = msg[:500]
+		}
+		return nil, c.errf(Classify(resp.StatusCode), resp.StatusCode, "%s", msg)
+	}
+	return c.Chat(ctx, req)
+}
+
+// streamFallbackStatus reports whether a refused stream is worth retrying
+// without one. A rate limit or a server error is not: the same request would
+// fail the same way, and retrying it would only spend the budget twice.
+func streamFallbackStatus(status int) bool {
+	switch status {
+	case http.StatusBadRequest, http.StatusNotFound, http.StatusMethodNotAllowed,
+		http.StatusUnsupportedMediaType, http.StatusNotImplemented:
+		return true
+	}
+	return false
+}
+
+// isEventStream reports whether the response is an SSE document.
+func isEventStream(h http.Header) bool {
+	return strings.Contains(strings.ToLower(h.Get("Content-Type")), "text/event-stream")
+}
+
+// readStream assembles an SSE completion. Text is passed to onText as it
+// arrives; tool-call fragments are joined by index, because the wire format
+// splits one call across chunks (id first, then pieces of its arguments).
+func (c *Client) readStream(resp *http.Response, onText func(string)) (*ChatResponse, error) {
+	var out ChatResponse
+	readRouteHeaders(resp.Header, &out)
+
+	var text strings.Builder
+	calls := map[int]*ToolCall{}
+	var order []int
+	finish := ""
+
+	scan := bufio.NewScanner(resp.Body)
+	scan.Buffer(make([]byte, 0, 64<<10), 4<<20)
+	for scan.Scan() {
+		line := strings.TrimSpace(scan.Text())
+		if !strings.HasPrefix(line, "data:") {
+			continue // comments, event: lines, and keep-alive blanks
+		}
+		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if payload == "" {
+			continue
+		}
+		if payload == "[DONE]" {
+			break
+		}
+		var chunk struct {
+			Choices []struct {
+				Index        int    `json:"index"`
+				FinishReason string `json:"finish_reason"`
+				Delta        struct {
+					Content   string `json:"content"`
+					ToolCalls []struct {
+						Index    int    `json:"index"`
+						ID       string `json:"id"`
+						Type     string `json:"type"`
+						Function struct {
+							Name      string `json:"name"`
+							Arguments string `json:"arguments"`
+						} `json:"function"`
+					} `json:"tool_calls"`
+				} `json:"delta"`
+			} `json:"choices"`
+			Usage *Usage    `json:"usage"`
+			Error *APIError `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
+			continue // a keep-alive or an unreadable chunk is not a crash
+		}
+		if chunk.Error != nil {
+			return nil, c.errf(KindServer, resp.StatusCode, "%s", chunk.Error.Message)
+		}
+		if chunk.Usage != nil {
+			out.Usage = *chunk.Usage
+		}
+		for _, ch := range chunk.Choices {
+			if ch.Delta.Content != "" {
+				text.WriteString(ch.Delta.Content)
+				if onText != nil {
+					onText(ch.Delta.Content)
+				}
+			}
+			for _, part := range ch.Delta.ToolCalls {
+				call, ok := calls[part.Index]
+				if !ok {
+					call = &ToolCall{}
+					calls[part.Index] = call
+					order = append(order, part.Index)
+				}
+				if part.ID != "" {
+					call.ID = part.ID
+				}
+				if part.Type != "" {
+					call.Type = part.Type
+				}
+				if part.Function.Name != "" {
+					call.Function.Name += part.Function.Name
+				}
+				call.Function.Arguments += part.Function.Arguments
+			}
+			if ch.FinishReason != "" {
+				finish = ch.FinishReason
+			}
+		}
+	}
+	if err := scan.Err(); err != nil && text.Len() == 0 && len(calls) == 0 {
+		return nil, c.errf(KindNetwork, 0, "read stream: %v", err)
+	}
+
+	msg := Message{Role: "assistant", Content: text.String()}
+	sort.Ints(order)
+	for _, i := range order {
+		call := calls[i]
+		if call.Type == "" {
+			call.Type = "function"
+		}
+		msg.ToolCalls = append(msg.ToolCalls, *call)
+	}
+	if finish == "" {
+		finish = "stop"
+		if len(msg.ToolCalls) > 0 {
+			finish = "tool_calls"
+		}
+	}
+	out.Choices = []Choice{{Index: 0, Message: msg, FinishReason: finish}}
 	return &out, nil
 }
 
