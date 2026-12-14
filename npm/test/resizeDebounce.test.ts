@@ -4,7 +4,15 @@ import { test } from 'node:test';
 
 import { debounceResizeEvents } from '../src/ui/resizeDebounce.js';
 
-const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+/**
+ * The wrapper is a timer around every `resize` listener, so these tests move
+ * the timer instead of sleeping. Delivering six events 5ms apart and sleeping
+ * 50ms tested the machine, not the wrapper: on a busy machine the gaps outgrew
+ * the window and the burst split into several legal deliveries.
+ */
+const timers = (t: { mock: { timers: { enable: (options: { apis: Array<'setTimeout'> }) => void } } }): void => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+};
 
 /** Enough of a TTY stream's interface for the wrapper to operate on. */
 class FakeStream extends EventEmitter {
@@ -17,18 +25,19 @@ class FakeStream extends EventEmitter {
   }
 }
 
-test('a burst of resize events reaches the listener once', async () => {
+test('a burst of resize events reaches the listener once', (t) => {
+  timers(t);
   const stream = debounceResizeEvents(new FakeStream() as unknown as NodeJS.WriteStream, 30);
   let calls = 0;
   stream.on('resize', () => { calls += 1; });
 
-  for (let i = 0; i < 6; i++) {
-    stream.emit('resize');
-    await sleep(5);
-  }
+  // One turn: a real animated burst arrives inside one window whatever the
+  // gap between its events. Waiting between them made the test depend on the
+  // clock; nothing here needs it.
+  for (let i = 0; i < 6; i++) stream.emit('resize');
   assert.equal(calls, 0, 'must not fire while the burst is still arriving');
 
-  await sleep(50);
+  t.mock.timers.tick(30);
   assert.equal(calls, 1, `listener called ${calls} times for one burst, want one`);
 });
 
@@ -37,7 +46,8 @@ test('a burst of resize events reaches the listener once', async () => {
 // application code to intervene — so the fix has to work for a listener that
 // was never written with debouncing in mind, attached by code this project
 // does not control.
-test('a listener that knows nothing about debouncing still only fires once per burst', async () => {
+test('a listener that knows nothing about debouncing still only fires once per burst', (t) => {
+  timers(t);
   const stream = debounceResizeEvents(new FakeStream() as unknown as NodeJS.WriteStream, 30);
   const seen: number[] = [];
   let n = 0;
@@ -48,12 +58,13 @@ test('a listener that knows nothing about debouncing still only fires once per b
   n = 1; stream.emit('resize');
   n = 2; stream.emit('resize');
   n = 3; stream.emit('resize');
-  await sleep(50);
+  t.mock.timers.tick(30);
 
   assert.deepEqual(seen, [3], 'only the settled state should ever reach an unmodified listener');
 });
 
-test('off cancels a pending call, not just future ones', async () => {
+test('off cancels a pending call, not just future ones', (t) => {
+  timers(t);
   const stream = debounceResizeEvents(new FakeStream() as unknown as NodeJS.WriteStream, 30);
   let calls = 0;
   const listener = (): void => { calls += 1; };
@@ -61,14 +72,15 @@ test('off cancels a pending call, not just future ones', async () => {
   stream.on('resize', listener);
   stream.emit('resize');
   stream.off('resize', listener);
-  await sleep(50);
+  t.mock.timers.tick(60);
 
   assert.equal(calls, 0, 'a listener removed mid-debounce must not fire later anyway');
 });
 
-test('two listeners on the same stream are debounced independently', async () => {
+test('two listeners on the same stream are debounced independently', (t) => {
   // Ink and the application both call stream.on('resize', …) on the same
   // object. Neither should see the other's timer.
+  timers(t);
   const stream = debounceResizeEvents(new FakeStream() as unknown as NodeJS.WriteStream, 30);
   let a = 0;
   let b = 0;
@@ -77,13 +89,13 @@ test('two listeners on the same stream are debounced independently', async () =>
 
   stream.emit('resize');
   stream.emit('resize');
-  await sleep(50);
+  t.mock.timers.tick(30);
 
   assert.equal(a, 1);
   assert.equal(b, 1);
 });
 
-test('every other event passes through unaffected', async () => {
+test('every other event passes through unaffected', () => {
   const stream = debounceResizeEvents(new FakeStream() as unknown as NodeJS.WriteStream, 30);
   let calls = 0;
   stream.on('data', () => { calls += 1; });
