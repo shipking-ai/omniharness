@@ -26,8 +26,12 @@ import (
 func newModelsCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "models",
-		Short: "Inspect OmniRoute providers and models",
-		Args:  cobra.NoArgs,
+		Short: "List the providers and the models your gateway offers",
+		Example: `  omniharness models
+
+Prints the endpoint, each provider and its status, then the models of the
+first provider that answers. Needs an OmniRoute key.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, err := loadConfig()
 			if err != nil {
@@ -82,15 +86,29 @@ func newModelsCmd() *cobra.Command {
 }
 
 func newDoctorCmd() *cobra.Command {
-	var jsonOut bool
+	var jsonOut, fix bool
 	cmd := &cobra.Command{
 		Use:   "doctor",
-		Short: "Run diagnostics on the installation",
-		Args:  cobra.NoArgs,
+		Short: "Check the install and say what to fix",
+		Long: `Checks the config, the data directory, the toolchain, the endpoint and the
+key, then names the one command that fixes anything that failed.
+
+Without --fix it changes nothing. With --fix it prints every change it would
+make, asks, and writes only after you say yes. It never starts a run and never
+spends money.`,
+		Args: cobra.NoArgs,
+		Example: `  omniharness doctor
+  omniharness doctor --fix
+  omniharness doctor --json`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, err := loadConfig()
 			if err != nil {
 				return err
+			}
+			if fix {
+				// --fix is its own command, not a mode of the report: it decides,
+				// asks, writes and stops. Everything below it only reads.
+				return runDoctorFix(cmd.Context(), cfg, configPath(), os.Stdin, os.Stdout, rootOpts.Yes)
 			}
 			results := []diagResult{}
 			record := func(name, level, detail string) {
@@ -121,15 +139,13 @@ func newDoctorCmd() *cobra.Command {
 			} else {
 				check("config validation", true, "valid")
 			}
-			if _, err := os.Stat(cfg.Persistence.Dir); err == nil {
-				check("persistence dir", true, cfg.Persistence.Dir)
-			} else {
-				if err := os.MkdirAll(cfg.Persistence.Dir, 0o755); err != nil {
-					check("persistence dir", false, err.Error())
-				} else {
-					check("persistence dir", true, cfg.Persistence.Dir+" (created)")
-				}
-			}
+			// A report that creates a directory is not a report. This used to
+			// mkdir here, which meant `doctor` wrote to disk on what every
+			// caller reads as a read-only check, and on a machine where the
+			// directory could not be made it reported an install fault nobody
+			// asked it to repair.
+			d := persistenceDirCheck(cfg.Persistence.Dir)
+			record(d.Name, d.Level, d.Detail)
 
 			// Releases ship prebuilt binaries, so Go is not a requirement for
 			// running or updating one — only for building from a checkout.
@@ -257,6 +273,7 @@ func newDoctorCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "print results as JSON")
+	cmd.Flags().BoolVar(&fix, "fix", false, "offer to write the config, create the data directory and pick a combo that works")
 	return cmd
 }
 
@@ -304,13 +321,19 @@ func authLabel(s gateway.AuthState) string {
 func newConfigCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "config",
-		Short: "Manage configuration",
+		Short: "Read or write the configuration file",
+		Example: `  omniharness config show
+  omniharness config init`,
+		Long: `Show the settings this install will actually use, or write a starting file
+that you can edit by hand. The key is never printed.`,
+		Args: cobra.NoArgs,
 	}
 	cmd.AddCommand(
 		&cobra.Command{
-			Use:   "show",
-			Short: "Show the effective configuration",
-			Args:  cobra.NoArgs,
+			Use:     "show",
+			Short:   "Print the settings this run would use, with the key hidden",
+			Example: `  omniharness config show`,
+			Args:    cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, args []string) error {
 				cfg, err := loadConfig()
 				if err != nil {
@@ -323,9 +346,12 @@ func newConfigCmd() *cobra.Command {
 			},
 		},
 		&cobra.Command{
-			Use:   "init",
-			Short: "Write a default config file to ~/.omniharness.toml",
-			Args:  cobra.NoArgs,
+			Use:     "init",
+			Short:   "Write a starting config file you can edit",
+			Example: `  omniharness config init`,
+			Long: `Writes a default file to ~/.omniharness.toml, or to --config when that is
+set. An existing file is not replaced.`,
+			Args: cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, args []string) error {
 				path := configPath()
 				if err := config.WriteDefault(path); err != nil {
@@ -341,9 +367,12 @@ func newConfigCmd() *cobra.Command {
 
 func newPluginsCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:   "plugins",
-		Short: "List loaded tools and MCP servers",
-		Args:  cobra.NoArgs,
+		Use:     "plugins",
+		Short:   "List the tools and MCP servers this machine loaded",
+		Example: `  omniharness plugins`,
+		Long: `Starts the configured MCP servers, then prints every tool the run can reach.
+Use it to check that a server you added actually loaded.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, err := loadConfig()
 			if err != nil {
