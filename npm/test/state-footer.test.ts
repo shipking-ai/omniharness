@@ -90,6 +90,19 @@ interface Screen {
   stop: () => void;
 }
 
+/**
+ * Wait for a condition instead of guessing at a delay. A loaded machine can
+ * take far longer than any fixed sleep to reach the first render; every
+ * assertion here needs the subscribed interface, not the clock.
+ */
+async function waitFor(check: () => boolean, what: string, deadlineMs = 10_000): Promise<void> {
+  const deadline = Date.now() + deadlineMs;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error(`timed out after ${deadlineMs}ms waiting for ${what}`);
+    await sleep(10);
+  }
+}
+
 async function mount(width: number, rows: number, usage?: FakeUsage): Promise<Screen> {
   const stdin = new FakeStdin();
   const stdout = new FakeStdout();
@@ -103,7 +116,10 @@ async function mount(width: number, rows: number, usage?: FakeUsage): Promise<Sc
   const app = render(React.createElement(TerminalInterface, { engine }), {
     stdin: asStdin(stdin), stdout: asStdout(stdout), stderr: asStdout(new FakeStdout()), exitOnCtrlC: false,
   });
-  await sleep(60);
+  // `emit` and `ask` below need the component's effect to have run. A fixed
+  // 60ms was enough on an idle machine and not under the full suite's load,
+  // where this threw `listener is not a function`.
+  await waitFor(() => listener !== undefined, 'the interface to subscribe');
   return {
     emit: (event) => listener!(event),
     ask: (action) => asker!(action),
