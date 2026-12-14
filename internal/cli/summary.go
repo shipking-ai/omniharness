@@ -96,8 +96,12 @@ func (s *runSummary) observe(e event.Event) {
 // print writes the summary. Every line is a fact from the stream; a figure that
 // was never measured does not appear at all.
 func (s *runSummary) print(w io.Writer, sessionID string) {
+	// A heading line, not a rule across the terminal: the interface elsewhere
+	// names a block in one plain word and lets spacing separate it from the
+	// block above. A drawn rule is the only decorated line the terminal would
+	// have, and it reads as a box that was never finished.
 	fmt.Fprintln(w)
-	fmt.Fprintln(w, "── summary ───────────────────────────────────")
+	fmt.Fprintln(w, "summary")
 	fmt.Fprintf(w, "%-8s %s\n", "elapsed", formatDuration(time.Since(s.started)))
 
 	if s.priced {

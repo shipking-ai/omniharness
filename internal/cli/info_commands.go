@@ -110,6 +110,11 @@ spends money.`,
 				// asks, writes and stops. Everything below it only reads.
 				return runDoctorFix(cmd.Context(), cfg, configPath(), os.Stdin, os.Stdout, rootOpts.Yes)
 			}
+			// The same shape every other block in this product has: a plain
+			// heading, then one row per check with the word first in a fixed
+			// column. No rule, no frame, no colour — this output is read in a
+			// terminal, a pipe and a log file alike.
+			fmt.Println("doctor")
 			results := []diagResult{}
 			record := func(name, level, detail string) {
 				results = append(results, diagResult{Name: name, OK: level != "FAIL", Level: level, Detail: detail})

@@ -102,12 +102,16 @@ func setDefaultCombo(path, id string) error {
 func runDoctorFix(ctx context.Context, cfg config.Config, path string, in io.Reader, out io.Writer, assumeYes bool) error {
 	actions := planDoctorFix(ctx, cfg, path)
 	if len(actions) == 0 {
+		fmt.Fprintln(out, "doctor --fix")
 		fmt.Fprintln(out, "nothing to fix — the config, the data directory and the model combo all look right")
 		fmt.Fprintln(out, "\nnext:  omniharness start")
 		return nil
 	}
 
-	fmt.Fprintln(out, "doctor --fix would:")
+	// The heading states the size of the plan, so the count is read before the
+	// list rather than added up from it. "would change" is deliberate: nothing
+	// has happened yet at this point.
+	fmt.Fprintf(out, "doctor --fix · would change %s\n", count(len(actions), "thing"))
 	for i, a := range actions {
 		fmt.Fprintf(out, "  %d. %s\n", i+1, a.label)
 	}
