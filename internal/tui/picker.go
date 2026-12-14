@@ -1,0 +1,268 @@
+package tui
+
+import (
+	"strconv"
+	"strings"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+
+	"omniharness/internal/combo"
+)
+
+// The model picker. One list, one order: the routing presets OmniRoute
+// provides, then the combos on the account, then the models the gateway
+// catalog lists. Typing filters all three at once.
+//
+// The presets are local, so the picker works with no gateway at all. What the
+// gateway did not answer contributes nothing — an offline picker must never
+// offer, and so never save, an id only the gateway knew.
+
+const (
+	pickerGroupPresets = "presets"
+	pickerGroupCombos  = "your combos"
+	pickerGroupCatalog = "catalog models"
+)
+
+// pickerEntry is one selectable line.
+type pickerEntry struct {
+	ID    string
+	Label string // plain words: "auto/best-coding" reads "best coding"
+	Desc  string
+	Group string
+	// Current is the entry the next run uses.
+	Current bool
+}
+
+// pickerEntries builds the whole list from the three sources.
+func (m *Model) pickerEntries() []pickerEntry {
+	seen := make(map[string]bool, 32)
+	out := make([]pickerEntry, 0, 32)
+	add := func(id, label, desc, group string) {
+		if id == "" || seen[id] {
+			return
+		}
+		seen[id] = true
+		out = append(out, pickerEntry{
+			ID: id, Label: label, Desc: desc, Group: group,
+			Current: id == m.cfg.Models.Default,
+		})
+	}
+	for _, o := range combo.Presets() {
+		add(o.ID, combo.Label(o.ID), o.Description, pickerGroupPresets)
+	}
+	if !m.combosErr {
+		for _, c := range m.accountCombos {
+			desc := c.Strategy
+			if len(c.Models) > 0 {
+				if desc != "" {
+					desc += " · "
+				}
+				desc += strings.Join(c.Models, " · ")
+			}
+			add(c.Name, c.Name, desc, pickerGroupCombos)
+		}
+	}
+	if !m.catalogErr {
+		for _, o := range combo.Models(m.catalog) {
+			add(o.ID, o.ID, o.Description, pickerGroupCatalog)
+		}
+	}
+	return out
+}
+
+// filteredEntries returns what the typed filter left, in group order. The
+// filter is a case-insensitive substring of the id, the plain name or the
+// description, so "kimi" and "auto/kimi" find the same entry.
+func (m *Model) filteredEntries() []pickerEntry {
+	all := m.pickerEntries()
+	filter := strings.ToLower(strings.TrimSpace(m.pickerFilter))
+	if filter == "" {
+		return all
+	}
+	out := make([]pickerEntry, 0, len(all))
+	for _, e := range all {
+		if strings.Contains(strings.ToLower(e.ID+" "+e.Label+" "+e.Desc), filter) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// openPicker opens the picker on the entry in use, so Enter without a
+// keystroke changes nothing. It asks the gateway again: a server that came up
+// after boot should fill the two gateway groups.
+func (m *Model) openPicker() tea.Cmd {
+	m.overlay = OverlayModelPicker
+	m.pickerFilter = ""
+	m.pickerSel = 0
+	for i, e := range m.filteredEntries() {
+		if e.Current {
+			m.pickerSel = i
+			break
+		}
+	}
+	return m.loadAccountCombos()
+}
+
+// handleModelPickerKey is the picker's whole keyboard: type to filter, up and
+// down to move, enter to save, esc to change nothing.
+func (m *Model) handleModelPickerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	entries := m.filteredEntries()
+	switch key := msg.String(); key {
+	case "esc":
+		m.overlay = OverlayNone
+		m.pickerFilter = ""
+		m.pickerSel = 0
+		return m, nil
+	case "up", "ctrl+p":
+		if m.pickerSel > 0 {
+			m.pickerSel--
+		}
+		return m, nil
+	case "down", "ctrl+n":
+		if m.pickerSel < len(entries)-1 {
+			m.pickerSel++
+		}
+		return m, nil
+	case "enter":
+		if len(entries) == 0 || m.pickerSel >= len(entries) {
+			return m, nil
+		}
+		id := entries[m.pickerSel].ID
+		m.overlay = OverlayNone
+		m.pickerFilter = ""
+		m.pickerSel = 0
+		return m, m.applyCombo(id)
+	case "backspace":
+		if r := []rune(m.pickerFilter); len(r) > 0 {
+			m.pickerFilter = string(r[:len(r)-1])
+			m.pickerSel = 0
+		}
+		return m, nil
+	}
+	if msg.Type == tea.KeyRunes {
+		m.pickerFilter += string(msg.Runes)
+		m.pickerSel = 0
+	}
+	return m, nil
+}
+
+// renderModelPicker draws the picker at the panel's width. A row is one line:
+// the plain name, then what it means. A long list scrolls with the selection.
+func (m *Model) renderModelPicker() string {
+	w := m.overlayWidth() - 4
+	if w < 20 {
+		w = 20
+	}
+	var b strings.Builder
+	b.WriteString(m.styles.title.Render(truncate("pick a model", w)) + "\n")
+	b.WriteString(m.styles.muted.Render(truncate("type to filter  up/down  enter save  esc cancel", w)) + "\n")
+	if m.pickerFilter == "" {
+		b.WriteString(m.styles.muted.Render("filter: (type a name)") + "\n")
+	} else {
+		b.WriteString(m.styles.muted.Render(truncate("filter: "+m.pickerFilter+"_", w)) + "\n")
+	}
+	if m.combosErr || m.catalogErr {
+		b.WriteString(m.styles.muted.Render(truncate("the gateway did not answer — showing built-in presets", w)) + "\n")
+	}
+	b.WriteString("\n")
+
+	entries := m.filteredEntries()
+	if len(entries) == 0 {
+		b.WriteString(m.styles.muted.Render(truncate("nothing matches "+strconv.Quote(m.pickerFilter), w)) + "\n")
+		b.WriteString("\n" + m.styles.muted.Render(truncate("current: "+m.cfg.Models.Default, w)))
+		return b.String()
+	}
+	if m.pickerSel >= len(entries) {
+		m.pickerSel = len(entries) - 1
+	}
+	if m.pickerSel < 0 {
+		m.pickerSel = 0
+	}
+
+	type row struct {
+		heading string
+		entry   *pickerEntry
+		sel     bool
+	}
+	rows := make([]row, 0, len(entries)+3)
+	group := ""
+	for i := range entries {
+		if entries[i].Group != group {
+			group = entries[i].Group
+			rows = append(rows, row{heading: group})
+		}
+		rows = append(rows, row{entry: &entries[i], sel: i == m.pickerSel})
+	}
+
+	// The window follows the selection, so the highlighted entry is always on
+	// screen and the headings scroll with their group.
+	maxRows := m.overlayHeight() - 7
+	if maxRows < 3 {
+		maxRows = 3
+	}
+	selRow := 0
+	for i, r := range rows {
+		if r.sel {
+			selRow = i
+			break
+		}
+	}
+	top := 0
+	if selRow >= maxRows {
+		top = selRow - maxRows + 1
+	}
+	if top+maxRows > len(rows) {
+		top = len(rows) - maxRows
+	}
+	if top < 0 {
+		top = 0
+	}
+	end := top + maxRows
+	if end > len(rows) {
+		end = len(rows)
+	}
+	for _, r := range rows[top:end] {
+		if r.entry == nil {
+			b.WriteString(m.styles.muted.Render(truncate(r.heading, w)) + "\n")
+			continue
+		}
+		b.WriteString(m.pickerLine(*r.entry, r.sel, w) + "\n")
+	}
+	b.WriteString("\n" + m.styles.muted.Render(truncate("current: "+m.cfg.Models.Default, w)))
+	return b.String()
+}
+
+// pickerLine is one entry: a plain name in a fixed column, then what it means.
+// The name is what the user reads; the id is what gets saved.
+func (m *Model) pickerLine(e pickerEntry, selected bool, w int) string {
+	labelW := 18
+	if w-2-labelW < 8 {
+		labelW = w / 3
+		if labelW < 1 {
+			labelW = 1
+		}
+	}
+	label := padRight(truncate(e.Label, labelW), labelW)
+	desc := e.Desc
+	if e.Current {
+		if desc != "" {
+			desc += "  "
+		}
+		desc += "current"
+	}
+	desc = truncate(desc, w-2-labelW)
+	if selected {
+		return m.styles.accent.Render(truncate("> "+label+desc, w))
+	}
+	return "  " + label + m.styles.muted.Render(desc)
+}
+
+// padRight pads s to n columns with spaces.
+func padRight(s string, n int) string {
+	if w := lipgloss.Width(s); w < n {
+		return s + strings.Repeat(" ", n-w)
+	}
+	return s
+}

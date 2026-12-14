@@ -87,10 +87,14 @@ type modelStat struct {
 	Reason    string
 }
 
-// combosMsg carries the fetched account combos.
+// combosMsg carries the fetched account combos and catalog. The two errors
+// are kept apart: one group can be missing while the other answers, and the
+// picker must not offer a group the gateway did not give.
 type combosMsg struct {
 	AccountCombos []accountCombo
+	Catalog       []string
 	Err           error
+	CatalogErr    error
 }
 
 // providerInfo describes a connected provider.
@@ -185,8 +189,15 @@ type Model struct {
 	previewText  string
 	previewModel string
 
-	// Model combo picker.
-	comboSel int
+	// Model picker: one list built from local presets, the account's combos
+	// and the gateway catalog, filtered by what is typed.
+	pickerSel    int
+	pickerFilter string
+	// catalog is what /v1/models listed. combosErr and catalogErr mean the
+	// gateway did not answer for that group, so it contributes no entries.
+	catalog    []string
+	combosErr  bool
+	catalogErr bool
 
 	// Connected providers and user's combos.
 	providers     []providerInfo
@@ -399,6 +410,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				m.providers = providers
 				m.accountCombos = accountCombos
+				m.combosErr = comboErr != nil
+				// The catalog is its own request: an older gateway can answer
+				// one and not the other.
+				if ids, err := m.rt.Gateway.ListCatalog(ctx); err == nil {
+					m.catalog, m.catalogErr = ids, false
+				} else {
+					m.catalog, m.catalogErr = nil, true
+				}
 				count := len(accountCombos)
 				if count > 0 {
 					return bootMsg{phase: 3, msg: fmt.Sprintf("loaded %d account combos, %d providers", count, len(providers))}
@@ -442,12 +461,25 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case combosMsg:
-		m.accountCombos = msg.AccountCombos
+		// A failed fetch empties its group rather than leaving the previous
+		// answer in place: the picker must never save an id that came from a
+		// gateway that is no longer answering.
 		if msg.Err != nil {
-			m.chat(chatError, "could not load account combos: "+msg.Err.Error())
+			m.accountCombos = nil
+			m.combosErr = true
+		} else {
+			m.accountCombos = msg.AccountCombos
+			m.combosErr = false
 		}
-		if m.comboSel >= len(m.accountCombos) {
-			m.comboSel = 0
+		if msg.CatalogErr != nil {
+			m.catalog = nil
+			m.catalogErr = true
+		} else if len(msg.Catalog) > 0 {
+			m.catalog = msg.Catalog
+			m.catalogErr = false
+		}
+		if m.pickerSel >= len(m.filteredEntries()) {
+			m.pickerSel = 0
 		}
 		return m, nil
 
@@ -578,9 +610,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, tea.Quit
 	case "ctrl+o", "ctrl+O":
-		m.overlay = OverlayModelPicker
-		m.comboSel = 0
-		return m, m.loadAccountCombos()
+		return m, m.openPicker()
 	case "ctrl+a", "ctrl+A":
 		m.overlay = OverlaySessions
 		m.refreshSessions()
@@ -640,50 +670,30 @@ func (m *Model) loadAccountCombos() tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
+		var msg combosMsg
 		combos, err := rt.Gateway.ListCombos(ctx)
 		if err != nil {
-			return combosMsg{Err: err}
-		}
-		accountCombos := make([]accountCombo, 0, len(combos))
-		for _, combo := range combos {
-			models := make([]string, 0, len(combo.Models))
-			for _, model := range combo.Models {
-				if model.Model != "" {
-					models = append(models, model.Model)
+			msg.Err = err
+		} else {
+			accountCombos := make([]accountCombo, 0, len(combos))
+			for _, combo := range combos {
+				models := make([]string, 0, len(combo.Models))
+				for _, model := range combo.Models {
+					if model.Model != "" {
+						models = append(models, model.Model)
+					}
 				}
+				accountCombos = append(accountCombos, accountCombo{Name: combo.Name, Strategy: combo.Strategy, Models: models, Default: combo.IsDefault})
 			}
-			accountCombos = append(accountCombos, accountCombo{Name: combo.Name, Strategy: combo.Strategy, Models: models, Default: combo.IsDefault})
+			msg.AccountCombos = accountCombos
 		}
-		return combosMsg{AccountCombos: accountCombos}
+		if ids, err := rt.Gateway.ListCatalog(ctx); err == nil {
+			msg.Catalog = ids
+		} else {
+			msg.CatalogErr = err
+		}
+		return msg
 	}
-}
-
-// handleModelPickerKey handles the model picker overlay.
-func (m *Model) handleModelPickerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	total := len(m.accountCombos)
-	switch msg.String() {
-	case "esc":
-		m.overlay = OverlayNone
-		return m, nil
-	case "up", "k":
-		if m.comboSel > 0 {
-			m.comboSel--
-		}
-		return m, nil
-	case "down", "j":
-		if m.comboSel < total-1 {
-			m.comboSel++
-		}
-		return m, nil
-	case "enter":
-		if m.comboSel < len(m.accountCombos) {
-			ac := m.accountCombos[m.comboSel]
-			m.overlay = OverlayNone
-			return m, m.applyCombo(ac.Name)
-		}
-		return m, nil
-	}
-	return m, nil
 }
 
 // handleSessionsKey handles the sessions overlay.
@@ -718,16 +728,13 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			return m, m.input.Focus()
 		}
 	case tea.MouseWheelUp:
-		if m.overlay == OverlayModelPicker {
-			if m.comboSel > 0 {
-				m.comboSel--
-			}
+		if m.overlay == OverlayModelPicker && m.pickerSel > 0 {
+			m.pickerSel--
 		}
 	case tea.MouseWheelDown:
 		if m.overlay == OverlayModelPicker {
-			total := len(m.accountCombos)
-			if m.comboSel < total-1 {
-				m.comboSel++
+			if n := len(m.filteredEntries()); m.pickerSel < n-1 {
+				m.pickerSel++
 			}
 		}
 	}
@@ -760,24 +767,22 @@ func (m *Model) cancelTask() {
 	}
 }
 
+// applyCombo saves a choice that came from the picker. Its id is trusted: an
+// account combo is whatever the gateway named it ("free-stack" has no slash
+// and is still valid), while a hand-typed `/model` id is checked before it
+// gets here.
 func (m *Model) applyCombo(id string) tea.Cmd {
 	if id == "" {
 		return m.noteError(fmt.Errorf("empty model combo"))
 	}
-	if !combo.IsAuto(id) && !strings.Contains(id, "/") {
-		return m.noteError(fmt.Errorf("%s", combo.FormatError(id)))
-	}
 	m.cfg.Models.Default = id
-	m.comboSel = 0
+	m.pickerSel = 0
 	m.input.Placeholder = "describe a task…"
-	m.chat(chatHarness, "combo set: "+id+" — "+combo.Describe(id))
+	m.chat(chatHarness, "model set: "+id+" — "+combo.Describe(id))
 	if m.configPath != "" {
-		cfg, err := config.Load(m.configPath)
-		if err != nil {
-			return m.noteError(err)
-		}
-		cfg.Models.Default = id
-		if err := cfg.Save(m.configPath); err != nil {
+		// The same writer `stack set` uses, so the picker and the command
+		// cannot save different files for the same choice.
+		if err := config.SetDefaultModel(m.configPath, id); err != nil {
 			return m.noteError(err)
 		}
 	}
@@ -839,9 +844,13 @@ func (m *Model) handleCommand(cmd string) tea.Cmd {
 		m.chat(chatHarness, fmt.Sprintf("Endpoint: %s | Model: %s | Budget: $%.2f", m.cfg.OmniRoute.Endpoint, m.cfg.Models.Default, m.cfg.Budgets.MaxCostUSD))
 	case "/model":
 		if len(args) > 1 {
-			return m.applyCombo(args[1])
+			id := args[1]
+			if !combo.IsAuto(id) && !strings.Contains(id, "/") {
+				return m.noteError(fmt.Errorf("%s", combo.FormatError(id)))
+			}
+			return m.applyCombo(id)
 		}
-		m.overlay = OverlayModelPicker
+		return m.openPicker()
 	case "/status":
 		m.chat(chatHarness, fmt.Sprintf("Status: %s | Agents: %d | Combo: %s", m.status, len(m.agents), m.cfg.Models.Default))
 	case "/key":

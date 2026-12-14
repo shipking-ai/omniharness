@@ -142,8 +142,10 @@ listed it yet.`,
 				if !live && !combo.IsAuto(id) && !strings.Contains(id, "/") {
 					return fmt.Errorf("%s", combo.FormatError(id))
 				}
-				cfg.Models.Default = id
-				if err := cfg.Save(path); err != nil {
+				// One writer for the saved combo: the TUI picker calls the same
+				// function, so the two cannot save different files for the same
+				// choice.
+				if err := config.SetDefaultModel(path, id); err != nil {
 					return err
 				}
 				fmt.Printf("combo set to %q (%s)\n", id, combo.Describe(id))

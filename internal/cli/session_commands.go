@@ -19,6 +19,7 @@ func newResumeCmd() *cobra.Command {
 		headless bool
 		jsonOut  bool
 		taskID   string
+		model    string
 	)
 	cmd := &cobra.Command{
 		Use:   "resume <session>",
@@ -29,13 +30,21 @@ func newResumeCmd() *cobra.Command {
 artifacts are reused; agents continue from the stored transcript.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			rt, err := newRuntime(cmd.Context())
+			cfg, err := loadConfig()
+			if err != nil {
+				return err
+			}
+			// Same as `run`: this run only, never the file.
+			cfg, err = applyModelOverride(cmd.Context(), cfg, model)
+			if err != nil {
+				return err
+			}
+			rt, err := runtime.New(cfg, runtime.Options{})
 			if err != nil {
 				return err
 			}
 			defer rt.Close()
 			installApprover(rt, rootOpts.Yes)
-			cfg, _ := loadConfig()
 			if err := ensureAuth(cmd.Context(), rt, cfg, authPrompter{interactive: isTerminal(os.Stdin), stdin: os.Stdin}); err != nil {
 				return err
 			}
@@ -87,6 +96,7 @@ artifacts are reused; agents continue from the stored transcript.`,
 	cmd.Flags().BoolVar(&headless, "headless", false, "print progress to stderr instead of using the TUI")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "print the task result as JSON")
 	cmd.Flags().StringVar(&taskID, "task", "", "resume a specific task id instead of the newest")
+	cmd.Flags().StringVar(&model, "model", "", "route this run through <id> for this run only (not saved)")
 	return cmd
 }
 

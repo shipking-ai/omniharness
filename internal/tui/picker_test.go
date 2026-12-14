@@ -1,0 +1,206 @@
+package tui
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+
+	"omniharness/internal/combo"
+	"omniharness/internal/config"
+)
+
+// pickerModel is a TUI with all three sources of the picker populated. None of
+// it reaches a network: the account combos and the catalog are state.
+func pickerModel(t *testing.T) *Model {
+	t.Helper()
+	m, _ := newTestModel(t)
+	m.width, m.height = 100, 48
+	m.accountCombos = []accountCombo{
+		{Name: "free-stack", Strategy: "intelligent-auto", Models: []string{"nw/deepseek-v4"}},
+		{Name: "kimi-coding", Strategy: "priority"},
+	}
+	m.catalog = []string{"nw/deepseek-v4", "moonshot/kimi-k3"}
+	m.overlay = OverlayModelPicker
+	return m
+}
+
+// typeFilter sends one printable rune per character, the way a terminal does.
+func typeFilter(t *testing.T, m *Model, text string) *Model {
+	t.Helper()
+	for _, r := range text {
+		m, _ = update(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	return m
+}
+
+// The picker has one list in one order — presets, account combos, catalog
+// models — and it fits the panel at every width anyone runs a terminal at.
+func TestPickerShowsThreeGroupsAtEveryWidth(t *testing.T) {
+	for _, w := range []int{80, 100, 140} {
+		m := pickerModel(t)
+		m.width = w
+		frame := m.renderModelPicker()
+		for _, want := range []string{"presets", "your combos", "catalog models", "cheap", "free-stack", "kimi-k3"} {
+			if !strings.Contains(frame, want) {
+				t.Fatalf("width %d: picker does not show %q:\n%s", w, want, frame)
+			}
+		}
+		limit := m.overlayWidth() - 2
+		for _, line := range strings.Split(frame, "\n") {
+			if got := lipgloss.Width(line); got > limit {
+				t.Fatalf("width %d: line is %d columns, limit %d: %q", w, got, limit, line)
+			}
+		}
+	}
+}
+
+// A typed filter searches all three groups at once, and a group with no match
+// takes its heading with it.
+func TestPickerFiltersAcrossGroups(t *testing.T) {
+	m := pickerModel(t)
+	m = typeFilter(t, m, "kimi")
+	frame := m.renderModelPicker()
+	if !strings.Contains(frame, "kimi-k3") {
+		t.Fatalf("filter `kimi` lost the catalog model:\n%s", frame)
+	}
+	if strings.Contains(frame, "free-stack") {
+		t.Fatalf("filter `kimi` kept an account combo that does not match:\n%s", frame)
+	}
+
+	m = pickerModel(t)
+	m = typeFilter(t, m, "cheap")
+	frame = m.renderModelPicker()
+	if !strings.Contains(frame, "cheap") || !strings.Contains(frame, "presets") {
+		t.Fatalf("filter `cheap` lost the preset:\n%s", frame)
+	}
+	if strings.Contains(frame, "catalog models") {
+		t.Fatalf("filter `cheap` kept a group with no match:\n%s", frame)
+	}
+
+	// Backspace widens the list again: with four characters removed the
+	// filter is empty and every group is back.
+	back := pickerModel(t)
+	back = typeFilter(t, back, "kimi")
+	for i := 0; i < 4; i++ {
+		back, _ = update(t, back, tea.KeyMsg{Type: tea.KeyBackspace})
+	}
+	frame = back.renderModelPicker()
+	for _, want := range []string{"presets", "your combos", "catalog models"} {
+		if !strings.Contains(frame, want) {
+			t.Fatalf("backspace did not restore %q:\n%s", want, frame)
+		}
+	}
+}
+
+// Enter saves the highlighted entry to the same config `stack set` writes.
+func TestPickerSavesTheChoice(t *testing.T) {
+	m := pickerModel(t)
+	m.configPath = filepath.Join(t.TempDir(), "cfg.toml")
+
+	m = typeFilter(t, m, "moonshot")
+	m, _ = update(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+
+	if m.overlay != OverlayNone {
+		t.Fatalf("overlay = %v, want closed after select", m.overlay)
+	}
+	cfg, err := config.Load(m.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Models.Default != "moonshot/kimi-k3" {
+		t.Fatalf("saved combo = %q, want moonshot/kimi-k3", cfg.Models.Default)
+	}
+}
+
+// Esc leaves the file and the run's model exactly as they were.
+func TestPickerEscChangesNothing(t *testing.T) {
+	m := pickerModel(t)
+	path := filepath.Join(t.TempDir(), "cfg.toml")
+	m.configPath = path
+	before := m.cfg.Models.Default
+	m = typeFilter(t, m, "kimi")
+	m, _ = update(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+
+	if m.overlay != OverlayNone {
+		t.Fatalf("overlay = %v, want closed", m.overlay)
+	}
+	if m.cfg.Models.Default != before {
+		t.Fatalf("model changed to %q on cancel", m.cfg.Models.Default)
+	}
+	if _, err := config.Load(path); err == nil {
+		if cfg, _ := config.Load(path); cfg.Models.Default != before {
+			t.Fatalf("cancel wrote %q to the config", cfg.Models.Default)
+		}
+	}
+}
+
+// With the gateway down the picker still works: presets only, one plain line
+// saying so, and nothing that came from the gateway.
+func TestPickerOfflineShowsPresetsAndSaysSo(t *testing.T) {
+	m := pickerModel(t)
+	m.accountCombos = nil
+	m.catalog = nil
+	m.catalogErr = true
+	m.combosErr = true
+
+	frame := m.renderModelPicker()
+	if !strings.Contains(frame, "the gateway did not answer") {
+		t.Fatalf("offline picker does not say the gateway did not answer:\n%s", frame)
+	}
+	if !strings.Contains(frame, "cheap") || !strings.Contains(frame, "presets") {
+		t.Fatalf("offline picker lost the presets:\n%s", frame)
+	}
+	if strings.Contains(frame, "free-stack") || strings.Contains(frame, "kimi-k3") {
+		t.Fatalf("offline picker offers what the gateway gave:\n%s", frame)
+	}
+	for _, e := range m.pickerEntries() {
+		if !combo.IsAuto(e.ID) {
+			t.Fatalf("offline picker offers %q, which is not a built-in preset", e.ID)
+		}
+	}
+}
+
+// The entry in use is marked, and only one entry is marked.
+func TestPickerMarksTheCurrentCombo(t *testing.T) {
+	m := pickerModel(t)
+	m.cfg.Models.Default = "auto/cheap"
+
+	current := 0
+	for _, e := range m.pickerEntries() {
+		if e.Current {
+			current++
+			if e.ID != "auto/cheap" {
+				t.Fatalf("marked %q as current, want auto/cheap", e.ID)
+			}
+		}
+	}
+	if current != 1 {
+		t.Fatalf("%d entries marked current, want 1", current)
+	}
+	if !strings.Contains(m.renderModelPicker(), "current") {
+		t.Fatalf("the frame does not mark the current entry:\n%s", m.renderModelPicker())
+	}
+}
+
+// A long list scrolls: the highlighted entry stays on screen.
+func TestPickerScrollsToTheSelectedRow(t *testing.T) {
+	m := pickerModel(t)
+	m.width, m.height = 100, 20
+	m.overlay = OverlayModelPicker
+	entries := m.pickerEntries()
+
+	for i := 0; i < len(entries)-1; i++ {
+		m, _ = update(t, m, tea.KeyMsg{Type: tea.KeyDown})
+	}
+	last := entries[len(entries)-1]
+	if m.pickerSel != len(entries)-1 {
+		t.Fatalf("pickerSel = %d, want %d", m.pickerSel, len(entries)-1)
+	}
+	frame := m.renderModelPicker()
+	if !strings.Contains(frame, last.Label) {
+		t.Fatalf("the selected last entry %q is off screen:\n%s", last.Label, frame)
+	}
+}

@@ -32,6 +32,7 @@ func newRunCmd() *cobra.Command {
 		maxDuration  time.Duration
 		maxToolCalls int
 		quiet        bool
+		model        string
 	)
 	cmd := &cobra.Command{
 		Use:   "run [prompt]",
@@ -49,19 +50,31 @@ execution through OmniRoute. The prompt may be given as an argument, with
 			if err != nil {
 				return err
 			}
-			rt, err := newRuntime(cmd.Context())
+			cfg, err := loadConfig()
+			if err != nil {
+				return err
+			}
+			// --model is for one run only: it changes what this run asks the
+			// gateway for and never the file, so the saved combo survives.
+			cfg, err = applyModelOverride(cmd.Context(), cfg, model)
+			if err != nil {
+				return err
+			}
+			rt, err := runtime.New(cfg, runtime.Options{})
 			if err != nil {
 				return err
 			}
 			defer rt.Close()
 			installApprover(rt, rootOpts.Yes)
-			cfg, _ := loadConfig()
 			// Progress starts before the gateway check: that probe can take
 			// tens of seconds on a cold OmniRoute, and it is the first thing a
 			// run does. Everything here goes to stderr, so stdout keeps the
 			// result to itself.
 			prog := newProgress(os.Stderr, !headless && isTerminal(os.Stderr), quiet)
 			prog.Note("checking " + cfg.OmniRoute.Endpoint)
+			if model != "" {
+				prog.Note("model " + cfg.Models.Default + " for this run only")
+			}
 			if err := ensureAuth(cmd.Context(), rt, cfg, authPrompter{interactive: isTerminal(os.Stdin), stdin: os.Stdin}); err != nil {
 				return err
 			}
@@ -122,6 +135,7 @@ execution through OmniRoute. The prompt may be given as an argument, with
 	cmd.Flags().DurationVar(&maxDuration, "max-duration", 0, "wall-clock budget")
 	cmd.Flags().IntVar(&maxToolCalls, "max-tool-calls", 0, "tool-call budget")
 	cmd.Flags().BoolVar(&quiet, "quiet", false, "do not print progress; the result still prints")
+	cmd.Flags().StringVar(&model, "model", "", "route this run through <id> for this run only (not saved)")
 	return cmd
 }
 

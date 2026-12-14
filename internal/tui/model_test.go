@@ -103,42 +103,48 @@ func TestModelEscClosesOverlay(t *testing.T) {
 	}
 }
 
+// An account combo is one of the three groups and still selects like it did:
+// type its name, press enter, and it is saved.
 func TestModelComboPickerSelects(t *testing.T) {
 	m, _ := newTestModel(t)
 	m.configPath = t.TempDir() + string(os.PathSeparator) + "cfg.toml"
 	m.accountCombos = []accountCombo{
-		{Name: "auto/best-coding", Strategy: "intelligent-auto", Models: []string{"deepseek/deepseek-v4-flash"}},
-		{Name: "auto/best-reasoning", Strategy: "priority", Models: []string{"moonshot/kimi-k3"}},
+		{Name: "free-stack", Strategy: "intelligent-auto", Models: []string{"deepseek/deepseek-v4-flash"}},
+		{Name: "kimi-coding", Strategy: "priority", Models: []string{"moonshot/kimi-k3"}},
 	}
 	m.overlay = OverlayModelPicker
-	m.comboSel = 0
+	m = typeFilter(t, m, "kimi-coding")
 
-	// Select first combo.
 	m2, _ := update(t, m, tea.KeyMsg{Type: tea.KeyEnter})
-	if m2.cfg.Models.Default != "auto/best-coding" {
-		t.Fatalf("model = %s, want auto/best-coding", m2.cfg.Models.Default)
+	if m2.cfg.Models.Default != "kimi-coding" {
+		t.Fatalf("model = %s, want kimi-coding", m2.cfg.Models.Default)
 	}
 	if m2.overlay != OverlayNone {
 		t.Fatalf("overlay should close after select")
 	}
 }
 
+// A gateway that could not answer is visible in the picker, not swallowed.
 func TestModelComboLoadErrorIsVisible(t *testing.T) {
 	m, _ := newTestModel(t)
-	m2, _ := update(t, m, combosMsg{Err: os.ErrNotExist})
-	if !strings.Contains(m2.View(), "could not load account combos") {
-		t.Fatal("combo load error should be visible")
+	m.width, m.height = 100, 48
+	m.overlay = OverlayModelPicker
+	m2, _ := update(t, m, combosMsg{Err: os.ErrNotExist, CatalogErr: os.ErrNotExist})
+	if !strings.Contains(m2.renderModelPicker(), "the gateway did not answer") {
+		t.Fatal("a failed combo load should be visible in the picker")
 	}
 }
 
-func TestModelComboPickerHasNoSelectionWhenAccountIsEmpty(t *testing.T) {
+// An empty account and an empty catalog leave the presets, and nothing else:
+// the picker still works and offers no id that would need a gateway.
+func TestModelComboPickerHasOnlyPresetsWhenEverythingIsEmpty(t *testing.T) {
 	m, _ := newTestModel(t)
 	m.accountCombos = nil
+	m.catalog = nil
 	m.overlay = OverlayModelPicker
-	m.comboSel = 0
 	m2, _ := update(t, m, tea.KeyMsg{Type: tea.KeyDown})
-	if m2.comboSel != 0 {
-		t.Fatalf("comboSel = %d, want 0 for empty account", m2.comboSel)
+	if m2.pickerSel != 1 {
+		t.Fatalf("pickerSel = %d, want 1 after one move through the presets", m2.pickerSel)
 	}
 	if strings.Contains(m2.View(), "provider/model id") {
 		t.Fatal("picker must not offer raw model selection")
@@ -152,18 +158,18 @@ func TestModelComboPickerNavigation(t *testing.T) {
 		{Name: "kimi-coding"},
 	}
 	m.overlay = OverlayModelPicker
-	m.comboSel = 0
+	m.pickerSel = 0
 
 	// Down.
 	m2, _ := update(t, m, tea.KeyMsg{Type: tea.KeyDown})
-	if m2.comboSel != 1 {
-		t.Fatalf("comboSel = %d, want 1", m2.comboSel)
+	if m2.pickerSel != 1 {
+		t.Fatalf("pickerSel = %d, want 1", m2.pickerSel)
 	}
 
 	// Up.
 	m3, _ := update(t, m2, tea.KeyMsg{Type: tea.KeyUp})
-	if m3.comboSel != 0 {
-		t.Fatalf("comboSel = %d, want 0", m3.comboSel)
+	if m3.pickerSel != 0 {
+		t.Fatalf("pickerSel = %d, want 0", m3.pickerSel)
 	}
 }
 
@@ -333,6 +339,7 @@ func TestModelHelpOverlay(t *testing.T) {
 
 func TestModelModelPickerOverlay(t *testing.T) {
 	m, _ := newTestModel(t)
+	m.width, m.height = 100, 48
 	m.overlay = OverlayModelPicker
 	m.accountCombos = []accountCombo{
 		{Name: "free-stack", Strategy: "intelligent-auto"},

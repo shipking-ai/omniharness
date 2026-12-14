@@ -412,6 +412,20 @@ func (c *Config) applyEnv() {
 }
 
 // DefaultPath returns the conventional config file location.
+// SetDefaultModel sets [models] default in the file at path and saves it.
+//
+// It is the one writer the TUI picker and `stack set` share: two writers with
+// their own copy of "load, set, save" is how a choice saved from one place
+// fails to be the choice the other shows.
+func SetDefaultModel(path, id string) error {
+	cfg, err := Load(path)
+	if err != nil {
+		return err
+	}
+	cfg.Models.Default = id
+	return cfg.Save(path)
+}
+
 func DefaultPath() string {
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".omniharness.toml")

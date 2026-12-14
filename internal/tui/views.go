@@ -65,16 +65,48 @@ func (m *Model) View() string {
 	return lipgloss.NewStyle().Width(m.width).Height(m.height).Render(content)
 }
 
+// overlayWidth is the panel width. The model picker gets more room than the
+// other overlays: it lists three groups, and a provider/model id is long.
+func (m *Model) overlayWidth() int {
+	if m.overlay == OverlayModelPicker {
+		w := m.width - 6
+		if w > 100 {
+			w = 100
+		}
+		if w < 24 {
+			w = 24
+		}
+		return w
+	}
+	w := m.width * 3 / 4
+	if w > 60 {
+		w = 60
+	}
+	return w
+}
+
+// overlayHeight is the panel height, with the same extra room for the picker.
+func (m *Model) overlayHeight() int {
+	if m.overlay == OverlayModelPicker {
+		h := m.height - 4
+		if h > 40 {
+			h = 40
+		}
+		if h < 8 {
+			h = 8
+		}
+		return h
+	}
+	h := m.height * 2 / 3
+	if h > 20 {
+		h = 20
+	}
+	return h
+}
+
 // placeOverlay centers the overlay on top of the content.
 func (m *Model) placeOverlay(base, overlay string) string {
-	overlayW := m.width * 3 / 4
-	if overlayW > 60 {
-		overlayW = 60
-	}
-	overlayH := m.height * 2 / 3
-	if overlayH > 20 {
-		overlayH = 20
-	}
+	overlayW := m.overlayWidth()
 
 	// Wrap overlay in border.
 	wrapped := m.styles.border.Width(overlayW).Render(overlay)
@@ -299,45 +331,6 @@ func (m *Model) renderOverlay() string {
 	return ""
 }
 
-// renderModelPicker shows only user's account combos.
-func (m *Model) renderModelPicker() string {
-	var b strings.Builder
-	b.WriteString(m.styles.title.Render("pick a combo") + "\n")
-	b.WriteString(m.styles.muted.Render("up/down navigate  enter select  esc close") + "\n\n")
-
-	if len(m.accountCombos) == 0 {
-		b.WriteString(m.styles.muted.Render("no combos found on your OmniRoute account") + "\n")
-		b.WriteString(m.styles.muted.Render("set up combos at https://omniroute.online") + "\n")
-	} else {
-		for i, c := range m.accountCombos {
-			marker := "  "
-			name := c.Name
-			if i == m.comboSel {
-				marker = m.styles.accent.Render("> ")
-				name = m.styles.accent.Render(c.Name)
-			}
-			if c.Name == m.cfg.Models.Default {
-				name = name + m.styles.ok.Render("  *")
-			}
-			strategy := ""
-			if c.Strategy != "" {
-				strategy = " " + m.styles.muted.Render("["+c.Strategy+"]")
-			}
-			fmt.Fprintf(&b, "%s%s%s\n", marker, name, strategy)
-			if len(c.Models) > 0 {
-				models := strings.Join(c.Models, " · ")
-				if len(models) > 50 {
-					models = models[:47] + "…"
-				}
-				fmt.Fprintf(&b, "    %s\n", m.styles.muted.Render(models))
-			}
-		}
-	}
-
-	b.WriteString("\n" + m.styles.muted.Render("current: "+m.cfg.Models.Default))
-	return b.String()
-}
-
 // renderSessionsOverlay shows the session list.
 func (m *Model) renderSessionsOverlay() string {
 	var b strings.Builder
@@ -366,7 +359,7 @@ func (m *Model) renderHelpOverlay() string {
 		{"i", "focus input"},
 		{"esc", "unfocus input / close overlay"},
 		{"c", "cancel running task"},
-		{"Ctrl+O", "pick model combo"},
+		{"Ctrl+O", "pick a model (presets, combos, catalog)"},
 		{"Ctrl+A", "switch session"},
 		{"Ctrl+K", "set API key"},
 		{"Ctrl+E", "change endpoint"},
