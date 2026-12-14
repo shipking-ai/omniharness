@@ -52,8 +52,12 @@ records.`,
 		Args:          cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// Bare `omniharness` opens the TUI when attached to a terminal,
-			// otherwise shows help.
+			// otherwise shows help. A first run with no config gets the one
+			// setup screen instead: a cockpit with no model is a dead end.
 			if isTerminal(os.Stdout) {
+				if _, err := os.Stat(configPath()); os.IsNotExist(err) {
+					return runSetup(cmd.Context(), os.Stdin, os.Stdout, configPath(), false)
+				}
 				return runTUI(cmd.Context(), rootOpts)
 			}
 			return cmd.Help()
@@ -84,6 +88,7 @@ records.`,
 		newUpdateCmd(),
 		newStackCmd(),
 		newUsageCmd(),
+		newSetupCmd(),
 	)
 	return root
 }
