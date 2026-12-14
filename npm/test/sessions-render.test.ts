@@ -70,17 +70,40 @@ function engineFor(root: string): MastraEngine {
   } as unknown as MastraEngine;
 }
 
+/**
+ * Wait for the frame to say something, then return it. The keypress below has
+ * to arrive after Ink has mounted and attached its input handler: a key written
+ * before that is dropped, and no amount of waiting afterwards brings it back.
+ * That is what made this test fail on a loaded machine while the screen was
+ * still correct — the fixed sleeps guessed at a moment instead of waiting for
+ * one.
+ */
+async function waitForFrame(stdout: FakeStdout, check: (frame: string) => boolean, what: string): Promise<string> {
+  const deadline = Date.now() + 5000;
+  for (;;) {
+    const frame = lastFrame(stdout.output);
+    if (check(frame)) return frame;
+    if (Date.now() > deadline) {
+      throw new Error(`the frame never showed ${what}; last frame:\n${frame}`);
+    }
+    await sleep(10);
+  }
+}
+
 async function openList(root: string): Promise<string> {
   const stdin = new FakeStdin();
   const stdout = new FakeStdout();
   const app = render(React.createElement(TerminalInterface, { engine: engineFor(root) }), {
     stdin: asStdin(stdin), stdout: asStdout(stdout), stderr: asStdout(new FakeStdout()), exitOnCtrlC: false,
   });
-  await sleep(60);
-  stdin.write(String.fromCharCode(1)); // Ctrl+A
-  await sleep(120);
-  app.unmount();
-  return lastFrame(stdout.output);
+  try {
+    // The home screen means the app is mounted and listening.
+    await waitForFrame(stdout, (frame) => frame.includes('gateway'), 'the home screen');
+    stdin.write(String.fromCharCode(1)); // Ctrl+A
+    return await waitForFrame(stdout, (frame) => frame.includes('saved sessions'), 'the saved-session list');
+  } finally {
+    app.unmount();
+  }
 }
 
 test('the session list shows when a session ran, how it ended and what it cost', async () => {
