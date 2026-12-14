@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"omniharness/internal/config"
+	"omniharness/internal/fault"
 	"omniharness/internal/mcp"
 	"omniharness/internal/policy"
 	"omniharness/internal/runtime"
@@ -31,6 +32,7 @@ type RootOptions struct {
 	LogLevel   string
 	Workspace  string
 	Yes        bool // approve-all for the run commands
+	Verbose    bool // print the full error behind a failure
 }
 
 var rootOpts RootOptions
@@ -69,6 +71,12 @@ records.`,
 	root.PersistentFlags().StringVar(&rootOpts.LogLevel, "log-level", "", "override log level (debug|info|warn|error)")
 	root.PersistentFlags().StringVar(&rootOpts.Workspace, "workspace", "", "directory the agent may touch (default: current directory)")
 	root.PersistentFlags().BoolVar(&rootOpts.Yes, "yes", false, "auto-approve high-risk actions (use with care)")
+	root.PersistentFlags().BoolVar(&rootOpts.Verbose, "verbose", false, "print the full error behind a failure (also OMNIHARNESS_DEBUG=1)")
+	// The flag has to be read before any command runs, because the failure it
+	// explains can happen in the first one.
+	root.PersistentPreRun = func(cmd *cobra.Command, args []string) {
+		fault.SetVerbose(rootOpts.Verbose)
+	}
 
 	root.AddCommand(
 		newRunCmd(),
@@ -149,7 +157,7 @@ func configPath() string {
 func loadConfig() (config.Config, error) {
 	cfg, err := config.Load(configPath())
 	if err != nil {
-		return cfg, err
+		return cfg, configFault(err, configPath())
 	}
 	if rootOpts.DataDir != "" {
 		cfg.Persistence.Dir = rootOpts.DataDir
@@ -215,7 +223,7 @@ func runTUI(ctx context.Context, opts RootOptions) error {
 	}
 	rt, err := runtime.New(cfg, runtime.Options{})
 	if err != nil {
-		return fmt.Errorf("runtime: %w", err)
+		return fault.Wrap(err, "the harness could not start", "run `omniharness doctor` for the detail")
 	}
 	defer rt.Close()
 	// Before asking for anything, answer the question a first run hits: can

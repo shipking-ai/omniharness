@@ -80,7 +80,7 @@ artifacts are reused; agents continue from the stored transcript.`,
 				ApproveAll: rootOpts.Yes,
 			})
 			if err != nil {
-				return fmt.Errorf("resume failed: %w", err)
+				return gatewayFault(err, cfg.Models.Default, cfg.OmniRoute.Endpoint)
 			}
 			if jsonOut {
 				return printTaskJSON(resumed)

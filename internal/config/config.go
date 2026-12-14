@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+
+	"omniharness/internal/fault"
 )
 
 // Config is the root configuration document.
@@ -275,10 +277,12 @@ func Load(path string) (Config, error) {
 			}
 		}
 		if err := toml.Unmarshal(data, &cfg); err != nil {
-			return cfg, fmt.Errorf("parse config %s: %w", path, err)
+			return cfg, fault.Wrap(err, fmt.Sprintf("the config at %s is not valid TOML", path),
+				"fix the file or delete it, then run `omniharness setup`")
 		}
 		if err := cfg.Validate(); err != nil {
-			return cfg, fmt.Errorf("invalid config %s: %w", path, err)
+			return cfg, fault.Wrap(err, fmt.Sprintf("the config at %s has a value this build cannot use", path),
+				"fix the file or delete it, then run `omniharness setup`")
 		}
 	}
 	cfg.applyEnv()

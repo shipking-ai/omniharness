@@ -12,9 +12,13 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+
+	"omniharness/internal/tools"
 	"time"
 
 	"omniharness/internal/envguard"
+
+	"omniharness/internal/fault"
 )
 
 // Server describes an MCP server process to spawn.
@@ -143,7 +147,8 @@ func (c *Client) Start(ctx context.Context) error {
 	// Stderr is forwarded to the process's stderr so server errors are visible.
 	cmd.Stderr = nil
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("start mcp server %q: %w", c.server.Name, err)
+		return fault.Wrap(err, fmt.Sprintf("MCP server %q did not start", c.server.Name),
+			"check its command in the config, then run `omniharness plugins`")
 	}
 	c.cmd = cmd
 	c.stdin = stdin
@@ -161,7 +166,8 @@ func (c *Client) Start(ctx context.Context) error {
 		"clientInfo":      map[string]any{"name": "omniharness", "version": "1.0"},
 	}, &initResult); err != nil {
 		c.Close()
-		return fmt.Errorf("mcp initialize %q: %w", c.server.Name, err)
+		return fault.Wrap(err, fmt.Sprintf("MCP server %q started but did not answer the handshake", c.server.Name),
+			"check that it speaks MCP over stdio, then run `omniharness plugins`")
 	}
 	// Best effort: a server that reports no serverInfo is still usable, so a
 	// decode failure here must not fail the connection.
@@ -342,6 +348,44 @@ func (c *Client) Close() error {
 func ToolName(server, tool string) string {
 	return "mcp:" + server + ":" + tool
 }
+
+// ToolNameSafe is the name the model API accepts: letters, digits, underscore
+// and dash, at most 64 characters. GitHub refuses anything else, and one
+// refused name used to fail the whole run, so the name is rewritten here and
+// the run goes on. The second result says whether the name had to change.
+func ToolNameSafe(server, tool string) (string, bool) {
+	full := ToolName(server, tool)
+	safe := tools.SanitizeName(full)
+	// The prefix rewrite is systematic and silent; the tool name is the
+	// person's own data, so only that is worth a line.
+	return safe, tools.SanitizeName(tool) != tool
+}
+
+// SanitizeToolName replaces every character the model API refuses with an
+// underscore and cuts the result to 64 characters. It never returns "".
+func SanitizeToolName(name string) string {
+	var b strings.Builder
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_', r == '-':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	out := b.String()
+	if out == "" {
+		return "tool"
+	}
+	if len(out) > 64 {
+		out = out[:64]
+	}
+	return out
+}
+
+// renamed remembers names already reported, so a tool that is described many
+// times prints one line, not one per call.
+var renamed sync.Map
 
 // ParseToolName reverses ToolName.
 func ParseToolName(full string) (server, tool string, ok bool) {

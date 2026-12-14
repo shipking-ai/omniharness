@@ -114,7 +114,7 @@ execution through OmniRoute. The prompt may be given as an argument, with
 				if runCtx.Err() == context.Canceled {
 					return fmt.Errorf("task cancelled")
 				}
-				return fmt.Errorf("task failed: %w", err)
+				return gatewayFault(err, cfg.Models.Default, cfg.OmniRoute.Endpoint)
 			}
 			if jsonOut {
 				return printTaskJSON(tsk)

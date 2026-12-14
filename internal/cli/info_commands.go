@@ -51,7 +51,7 @@ first provider that answers. Needs an OmniRoute key.`,
 				if errors.As(err, &ge) && ge.Kind == gateway.KindAuth {
 					return fmt.Errorf("list providers requires an OmniRoute API key; set OMNIROUTE_API_KEY (see `omniharness doctor`)")
 				}
-				return fmt.Errorf("list providers: %w", err)
+				return gatewayFault(err, "", cfg.OmniRoute.Endpoint)
 			}
 			fmt.Printf("OmniRoute endpoint: %s\n", cfg.OmniRoute.Endpoint)
 			if len(providers) == 0 {

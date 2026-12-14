@@ -52,6 +52,10 @@ the reset date. This gateway reports quota, not money: there is no spend figure
 here, and none is invented.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := loadConfig()
+			if err != nil {
+				return err
+			}
 			rt, err := newRuntime(cmd.Context())
 			if err != nil {
 				return err
@@ -61,7 +65,7 @@ here, and none is invented.`,
 			defer cancel()
 			providers, err := rt.Gateway.ListProviders(ctx)
 			if err != nil {
-				return fmt.Errorf("list connections: %w — check the key with `omniharness doctor`", err)
+				return gatewayFault(err, "", cfg.OmniRoute.Endpoint)
 			}
 			if len(providers) == 0 {
 				fmt.Println("no connections on this gateway")

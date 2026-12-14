@@ -801,10 +801,11 @@ func (a *Agent) executeToolCall(ctx context.Context, tc gateway.ToolCall, roleCf
 		return "tool arguments error: " + err.Error()
 	}
 
-	tool, ok := a.deps.Tools.Get(name)
+	tool, registryName, ok := a.deps.Tools.FindByModelName(name)
 	if !ok {
 		return fmt.Sprintf("error: unknown tool %q", name)
 	}
+	name = registryName
 	spec := tool.Spec()
 
 	// Role reach: by name, or by any capability the tool declares. This
@@ -906,7 +907,10 @@ func (a *Agent) toolSpecs(roleCfg RoleConfig) []gateway.ToolSpec {
 			Type: "function",
 		})
 		// set fields via index to keep type literal simple
-		out[len(out)-1].Function.Name = spec.Name
+		// The model API refuses some characters, so the model is offered the
+		// safe form of the name; a call is mapped back on the way in.
+		safe, _ := tools.ModelName(spec.Name)
+		out[len(out)-1].Function.Name = safe
 		out[len(out)-1].Function.Description = spec.Description
 		out[len(out)-1].Function.Parameters = spec.Parameters
 	}
