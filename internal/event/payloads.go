@@ -260,12 +260,17 @@ func (*ToolStartedData) EventType() Type { return ToolStarted }
 
 // ToolFinishedData accompanies ToolCompleted and ToolFailed.
 type ToolFinishedData struct {
-	Tool      string        `json:"tool"`
-	AgentID   string        `json:"agentId,omitempty"`
-	Status    string        `json:"status"` // "completed" | "failed" | "denied" | "cancelled"
-	Duration  time.Duration `json:"duration"`
-	Error     string        `json:"error,omitempty"`
-	OutputLen int           `json:"outputLen"`
+	Tool     string        `json:"tool"`
+	AgentID  string        `json:"agentId,omitempty"`
+	Status   string        `json:"status"` // "completed" | "failed" | "denied" | "cancelled"
+	Duration time.Duration `json:"duration"`
+	Error    string        `json:"error,omitempty"`
+	// Output is the tool's result, capped. A browser cannot read the
+	// terminal's scrollback, and OutputLen alone told a client that something
+	// came back without showing any of it — the one thing a transcript is for.
+	Output string `json:"output,omitempty"`
+	// OutputLen is the full length before the cap.
+	OutputLen int `json:"outputLen"`
 }
 
 func (*ToolFinishedData) EventType() Type { return ToolCompleted }
@@ -332,6 +337,15 @@ func (*RepairCompletedData) EventType() Type { return RepairCompleted }
 
 // ApprovalData accompanies ApprovalRequested/Granted/Denied.
 type ApprovalData struct {
+	// What the action would do, so a client can show it rather than a tool
+	// name: the exact command, the path an edit targets, and — for an edit —
+	// the content it would write and the content it would replace (both
+	// capped). A person deciding whether to allow a write needs the change,
+	// not the name of the tool that would make it.
+	Command string `json:"command,omitempty"`
+	Path    string `json:"path,omitempty"`
+	Content string `json:"content,omitempty"`
+	Before  string `json:"before,omitempty"`
 	// ID addresses one pending approval. A client that sees the request on the
 	// event stream needs something to answer with; without it the only
 	// possible reply is "approve whatever is currently waiting", which is a

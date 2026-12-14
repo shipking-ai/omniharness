@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"omniharness/internal/budget"
 	composer "omniharness/internal/context"
@@ -760,7 +761,13 @@ func (a *Agent) executeToolCall(ctx context.Context, tc gateway.ToolCall, roleCf
 		_ = a.recordToolCall(name, "failed", spec.Risk, duration.Milliseconds(), runErr.Error())
 		return toolErrorMessage(name, runErr, text.Clip(result.Output, 2000))
 	}
-	a.publish(&event.ToolFinishedData{Tool: name, AgentID: a.ID, Status: "completed", Duration: duration, OutputLen: len(result.Output)})
+	// The result goes out with the event, capped: a browser has no scrollback
+	// to read it from, and a length alone told it that something came back
+	// without showing what.
+	a.publish(&event.ToolFinishedData{
+		Tool: name, AgentID: a.ID, Status: "completed", Duration: duration,
+		Output: capEventText(result.Output, 4000), OutputLen: len(result.Output),
+	})
 	_ = a.recordToolCall(name, "completed", spec.Risk, duration.Milliseconds(), "")
 	return result.Output
 }
@@ -954,4 +961,19 @@ func (a *Agent) flushPendingImages() *gateway.Message {
 			Summary: fmt.Sprintf("attached %d image(s) for %s to look at", len(refs), viewer)})
 	}
 	return &gateway.Message{Role: "user", Content: b.String(), Images: refs}
+}
+
+// capEventText shortens a tool result for the event stream, on a rune
+// boundary, and says that it did. The stream feeds a browser and the TUI's
+// transcript; neither can show a megabyte, and a silent cut would look like the
+// tool stopped talking.
+func capEventText(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	cut := s[:max]
+	for len(cut) > 0 && !utf8.ValidString(cut) {
+		cut = cut[:len(cut)-1]
+	}
+	return cut + "\n… (truncated)"
 }
