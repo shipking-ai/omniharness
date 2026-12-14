@@ -3,6 +3,7 @@ import http from 'node:http';
 import os from 'node:os';
 import { test } from 'node:test';
 import { createMastraEngine } from '../src/agent/mastraEngine.js';
+import { listenOnFreePort } from './localserver.js';
 
 test('run() introduces OmniHarness in a system message and reports the answering model', async () => {
   let body: { model: string; messages: Array<{ role: string; content: string }> } | undefined;
@@ -18,11 +19,9 @@ test('run() introduces OmniHarness in a system message and reports the answering
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     res.end(sse);
   });
-  instance.listen(0);
-  const address = instance.address();
-  if (!address || typeof address === 'string') throw new Error('server did not bind');
+  const port = await listenOnFreePort(instance);
   try {
-    const engine = await createMastraEngine({ workspaceRoot: os.tmpdir(), endpoint: `http://localhost:${address.port}` });
+    const engine = await createMastraEngine({ workspaceRoot: os.tmpdir(), endpoint: `http://localhost:${port}` });
     const result = await engine.run('hi');
     assert.equal(result.content, 'hey');
     assert.equal(result.model, 'aion/aion-labs/aion-3.0');

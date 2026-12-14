@@ -5,6 +5,7 @@ import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import { test } from 'node:test';
 import { createMastraEngine, type HarnessEvent } from '../src/agent/mastraEngine.js';
+import { listenOnFreePort } from './localserver.js';
 
 function toSSE(payload: Record<string, unknown>): string {
   const message = (payload.message as Record<string, unknown> | undefined) ?? {};
@@ -18,7 +19,7 @@ function toSSE(payload: Record<string, unknown>): string {
   return chunks.join('\n');
 }
 
-function server(handler: (body: { model: string; messages: Array<{ role: string; content: string }>; tools: unknown }) => unknown) {
+async function server(handler: (body: { model: string; messages: Array<{ role: string; content: string }>; tools: unknown }) => unknown) {
   const calls: Array<{ model: string; messages: Array<{ role: string; content: string }>; tools: unknown }> = [];
   const instance = http.createServer(async (req, res) => {
     const chunks: Buffer[] = [];
@@ -29,10 +30,8 @@ function server(handler: (body: { model: string; messages: Array<{ role: string;
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     res.end(toSSE(payload as Record<string, unknown>));
   });
-  instance.listen(0);
-  const address = instance.address();
-  if (!address || typeof address === 'string') throw new Error('server did not bind');
-  return { calls, url: `http://localhost:${address.port}`, close: () => instance.close() };
+  const port = await listenOnFreePort(instance);
+  return { calls, url: `http://localhost:${port}`, close: () => instance.close() };
 }
 
 test('update_todo maintains the task queue, emits todos events, and threads results back', async () => {
@@ -45,7 +44,7 @@ test('update_todo maintains the task queue, emits todos events, and threads resu
     { finish_reason: 'tool_calls', message: { role: 'assistant', content: '', tool_calls: [todoCall('complete')] } },
     { finish_reason: 'stop', message: { role: 'assistant', content: 'done' } },
   ];
-  const live = server(() => responses.shift());
+  const live = await server(() => responses.shift());
   try {
     const engine = await createMastraEngine({ workspaceRoot: workspace, endpoint: live.url, mode: 'build' });
     engine.subscribe((event) => emitted.push(event));
@@ -72,7 +71,7 @@ test('crazy mode: risky tools auto-approve, memory persists, and the prompt says
     { finish_reason: 'tool_calls', message: { role: 'assistant', content: '', tool_calls: [call] } },
     { finish_reason: 'stop', message: { role: 'assistant', content: 'shipped' } },
   ];
-  const live = server(() => responses.shift());
+  const live = await server(() => responses.shift());
   try {
     const engine = await createMastraEngine({ workspaceRoot: workspace, endpoint: live.url, mode: 'crazy' });
     // A denial handler would block write_file in other modes; crazy mode must skip it.
@@ -107,11 +106,9 @@ test('run() reports the answering model and per-response compression on the text
     });
     res.end(toSSE({ finish_reason: 'stop', message: { role: 'assistant', content: 'all good' } }));
   });
-  instance.listen(0);
-  const address = instance.address();
-  if (!address || typeof address === 'string') throw new Error('no bind');
+  const port = await listenOnFreePort(instance);
   try {
-    const engine = await createMastraEngine({ workspaceRoot: workspace, endpoint: `http://localhost:${(address as { port: number }).port}` });
+    const engine = await createMastraEngine({ workspaceRoot: workspace, endpoint: `http://localhost:${port}` });
     engine.subscribe((event) => emitted.push(event));
     const result = await engine.run('hi');
     assert.equal(result.content, 'all good');
@@ -154,10 +151,8 @@ test('semantic index survives a restart: unchanged files are not re-embedded', a
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     res.end(toSSE(chatResponses.shift() ?? { finish_reason: 'stop', message: { role: 'assistant', content: 'search done' } } as Record<string, unknown>));
   });
-  instance.listen(0);
-  const address = instance.address();
-  if (!address || typeof address === 'string') throw new Error('no bind');
-  const url = `http://localhost:${(address as { port: number }).port}`;
+  const port = await listenOnFreePort(instance);
+  const url = `http://localhost:${port}`;
   try {
     // First engine embeds everything and persists.
     const first = await createMastraEngine({ workspaceRoot: workspace, endpoint: url });
@@ -179,7 +174,7 @@ test('crazy mode injects persistent memory from previous sessions into the syste
   const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'oh-mem-'));
   await fs.mkdir(path.join(workspace, '.omniharness'), { recursive: true });
   await fs.writeFile(path.join(workspace, '.omniharness', 'memory.md'), '- user hates the color red', 'utf8');
-  const live = server(() => ({ finish_reason: 'stop', message: { role: 'assistant', content: 'ok' } }));
+  const live = await server(() => ({ finish_reason: 'stop', message: { role: 'assistant', content: 'ok' } }));
   try {
     const engine = await createMastraEngine({ workspaceRoot: workspace, endpoint: live.url, mode: 'crazy' });
     await engine.run('hi');

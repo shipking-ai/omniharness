@@ -5,6 +5,7 @@ import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import { test } from 'node:test';
 import { asStdin, asStdout } from './streams.js';
+import { listenOnFreePort } from './localserver.js';
 import { PassThrough, Writable } from 'node:stream';
 import React from 'react';
 import { render } from 'ink';
@@ -29,7 +30,7 @@ function toSSE(payload: Envelope): string {
   return out.join('\n');
 }
 
-function chatServer(handler: (body: { messages: Array<{ role: string; content: unknown }> }) => Envelope) {
+async function chatServer(handler: (body: { messages: Array<{ role: string; content: unknown }> }) => Envelope) {
   const calls: Array<{ messages: Array<{ role: string; content: string }> }> = [];
   const server = http.createServer(async (req, res) => {
     const raw: Buffer[] = [];
@@ -39,10 +40,8 @@ function chatServer(handler: (body: { messages: Array<{ role: string; content: u
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     res.end(toSSE(handler(body)));
   });
-  server.listen(0);
-  const addr = server.address();
-  if (!addr || typeof addr === 'string') throw new Error('no bind');
-  return { calls, url: `http://localhost:${addr.port}`, close: () => server.close() };
+  const port = await listenOnFreePort(server);
+  return { calls, url: `http://localhost:${port}`, close: () => server.close() };
 }
 
 // --- 1. each mode shapes the system frame ----------------------------------
@@ -56,7 +55,7 @@ const MODE_MARKERS: Array<[AgentMode, RegExp, boolean]> = [
 
 for (const [mode, marker, hasWorkLogic] of MODE_MARKERS) {
   test(`${mode} mode: system frame carries its own instructions`, async () => {
-    const live = chatServer(() => ({ choices: [{ finish_reason: 'stop', message: { content: 'ok' } }] }));
+    const live = await chatServer(() => ({ choices: [{ finish_reason: 'stop', message: { content: 'ok' } }] }));
     try {
       const engine = await createMastraEngine({ workspaceRoot: os.tmpdir(), endpoint: live.url, mode });
       await engine.run('hi');
@@ -82,7 +81,7 @@ for (const mode of ['plan', 'build', 'research'] as AgentMode[]) {
   test(`${mode} mode: a high-risk tool goes through the approval gate`, async () => {
     const ws = await fs.mkdtemp(path.join(os.tmpdir(), `oh-mode-${mode}-`));
     const responses = writeThenStop('made.txt');
-    const live = chatServer(() => responses.shift() ?? { choices: [{ finish_reason: 'stop', message: { content: 'ok' } }] });
+    const live = await chatServer(() => responses.shift() ?? { choices: [{ finish_reason: 'stop', message: { content: 'ok' } }] });
     try {
       const engine = await createMastraEngine({ workspaceRoot: ws, endpoint: live.url, mode });
       let prompted = 0;
@@ -97,7 +96,7 @@ for (const mode of ['plan', 'build', 'research'] as AgentMode[]) {
 test('crazy mode: high-risk tools are auto-approved (handler never consulted)', async () => {
   const ws = await fs.mkdtemp(path.join(os.tmpdir(), 'oh-mode-crazy-'));
   const responses = writeThenStop('auto.txt');
-  const live = chatServer(() => responses.shift() ?? { choices: [{ finish_reason: 'stop', message: { content: 'ok' } }] });
+  const live = await chatServer(() => responses.shift() ?? { choices: [{ finish_reason: 'stop', message: { content: 'ok' } }] });
   try {
     const engine = await createMastraEngine({ workspaceRoot: ws, endpoint: live.url, mode: 'crazy' });
     let prompted = 0;
@@ -121,7 +120,7 @@ function writeThenRunThenStop(): Envelope[] {
 test('permissionMode "acceptEdits": file edits are waived, commands still prompt', async () => {
   const ws = await fs.mkdtemp(path.join(os.tmpdir(), 'oh-perm-edits-'));
   const responses = writeThenRunThenStop();
-  const live = chatServer(() => responses.shift() ?? { choices: [{ finish_reason: 'stop', message: { content: 'ok' } }] });
+  const live = await chatServer(() => responses.shift() ?? { choices: [{ finish_reason: 'stop', message: { content: 'ok' } }] });
   try {
     const engine = await createMastraEngine({ workspaceRoot: ws, endpoint: live.url, mode: 'build', permissionMode: 'acceptEdits', shellAllowed: true });
     const gated: string[] = [];
@@ -135,7 +134,7 @@ test('permissionMode "acceptEdits": file edits are waived, commands still prompt
 test('permissionMode "bypass": nothing hits the approval gate', async () => {
   const ws = await fs.mkdtemp(path.join(os.tmpdir(), 'oh-perm-bypass-'));
   const responses = writeThenRunThenStop();
-  const live = chatServer(() => responses.shift() ?? { choices: [{ finish_reason: 'stop', message: { content: 'ok' } }] });
+  const live = await chatServer(() => responses.shift() ?? { choices: [{ finish_reason: 'stop', message: { content: 'ok' } }] });
   try {
     const engine = await createMastraEngine({ workspaceRoot: ws, endpoint: live.url, mode: 'build', permissionMode: 'bypass', shellAllowed: true });
     let prompted = 0;

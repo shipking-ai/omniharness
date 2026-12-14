@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { test } from 'node:test';
 import { OmniRouteClient, OmniRouteError } from '../src/config/omniRoute.js';
+import { listenOnFreePort } from './localserver.js';
 
-function server(handler: (request: Request) => Response): { url: string; close: () => void } {
+async function server(handler: (request: Request) => Response): Promise<{ url: string; close: () => void }> {
   const instance = http.createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
@@ -11,15 +12,13 @@ function server(handler: (request: Request) => Response): { url: string; close: 
     res.writeHead(response.status, Object.fromEntries(response.headers));
     res.end(await response.text());
   });
-  instance.listen(0);
-  const address = instance.address();
-  if (!address || typeof address === 'string') throw new Error('server did not bind');
-  return { url: `http://localhost:${address.port}`, close: () => instance.close() };
+  const port = await listenOnFreePort(instance);
+  return { url: `http://localhost:${port}`, close: () => instance.close() };
 }
 
 test('normalizes endpoint, sends OmniRoute headers and auth, reports the model that answered', async () => {
   let received: Request | undefined;
-  const live = server((request) => { received = request; return Response.json({ model: 'aion/aion-labs/aion-3.0', choices: [{ message: { content: 'ok' } }] }); });
+  const live = await server((request) => { received = request; return Response.json({ model: 'aion/aion-labs/aion-3.0', choices: [{ message: { content: 'ok' } }] }); });
   try {
     const client = new OmniRouteClient({ endpoint: `${live.url}/`, apiKey: 'secret' });
     const result = await client.chat('custom/combo', [{ role: 'user', content: 'hello' }]);
@@ -38,7 +37,7 @@ test('decodes empty and wrapped combo responses, and classifies HTTP errors', as
     { object: 'list', data: [{ name: 'free-stack', strategy: 'auto', models: [{ kind: 'model', model: 'if/kimi-k2-thinking' }] }] },
   ];
   for (const payload of envelopes) {
-    const live = server(() => Response.json(payload));
+    const live = await server(() => Response.json(payload));
     try {
       const combos = await new OmniRouteClient({ endpoint: live.url }).listCombos();
       assert.equal(combos.length, Array.isArray(payload) ? 0 : 1);
@@ -47,7 +46,7 @@ test('decodes empty and wrapped combo responses, and classifies HTTP errors', as
     finally { live.close(); }
   }
   let attempts = 0;
-  const live = server(() => {
+  const live = await server(() => {
     attempts += 1;
     return new Response('denied', { status: 401 });
   });
@@ -72,7 +71,7 @@ test('retries transient metadata failures for combos and models', async () => {
   ];
   for (const testCase of cases) {
     let attempts = 0;
-    const live = server(() => {
+    const live = await server(() => {
       attempts += 1;
       return attempts === 1 ? new Response('temporarily unavailable', { status: 503 }) : testCase.response;
     });
@@ -85,7 +84,7 @@ test('retries transient metadata failures for combos and models', async () => {
 
 test('does not send an already-aborted metadata request', async () => {
   let attempts = 0;
-  const live = server(() => {
+  const live = await server(() => {
     attempts += 1;
     return Response.json([]);
   });
@@ -99,7 +98,7 @@ test('does not send an already-aborted metadata request', async () => {
 
 test('chat() forwards tools and surfaces reasoning, finish_reason and tool_calls', async () => {
   let received: Request | undefined;
-  const live = server((request) => {
+  const live = await server((request) => {
     received = request;
     return Response.json({ model: 'test/model', choices: [{ finish_reason: 'tool_calls', message: {
       role: 'assistant', content: '', reasoning: 'I will read it',
@@ -123,7 +122,7 @@ test('chat() forwards tools and surfaces reasoning, finish_reason and tool_calls
 
 test('embed() posts to /v1/embeddings and returns vectors, rejecting invalid shapes', async () => {
   let received: Request | undefined;
-  const live = server((request) => {
+  const live = await server((request) => {
     received = request;
     return Response.json({ data: [{ embedding: [0.1, 0.2] }, { embedding: [0.3, 0.4] }] });
   });
@@ -135,13 +134,13 @@ test('embed() posts to /v1/embeddings and returns vectors, rejecting invalid sha
     assert.equal(body.model, 'gemini-embedding-001');
     assert.deepEqual(body.input, ['alpha', 'beta']);
   } finally { live.close(); }
-  const bad = server(() => Response.json({ error: 'nope' }));
+  const bad = await server(() => Response.json({ error: 'nope' }));
   try { await assert.rejects(() => new OmniRouteClient({ endpoint: bad.url }).embed(['x']), (error: unknown) => error instanceof OmniRouteError && error.status === 200); }
   finally { bad.close(); }
 });
 
 test('chat() surfaces per-response compression from x-omniroute headers', async () => {
-  const live = server((request) => {
+  const live = await server((request) => {
     const response = Response.json({ model: 'test/model', choices: [{ message: { role: 'assistant', content: 'ok' } }] });
     response.headers.set('x-omniroute-input-tokens', '1000');
     response.headers.set('x-omniroute-compressed-tokens', '200');
@@ -158,13 +157,13 @@ test('chat() surfaces per-response compression from x-omniroute headers', async 
     assert.equal(result.compression?.strategy, 'rtk');
   } finally { live.close(); }
   // No savings when compression headers are absent or uncompressed.
-  const bare = server(() => Response.json({ model: 'm', choices: [{ message: { role: 'assistant', content: 'ok' } }] }));
+  const bare = await server(() => Response.json({ model: 'm', choices: [{ message: { role: 'assistant', content: 'ok' } }] }));
   try { assert.equal((await new OmniRouteClient({ endpoint: bare.url }).chat('m', [])).compression, undefined); }
   finally { bare.close(); }
 });
 
 test('reads routing outcome from X-OmniRoute-Decision, with the discrete provider header winning', async () => {
-  const withDecision = server(() => {
+  const withDecision = await server(() => {
     const response = Response.json({ model: 'test/model', choices: [{ message: { role: 'assistant', content: 'ok' } }] });
     response.headers.set('x-omniroute-decision', 'strategy=best-coding; provider=openrouter; latency_ms=1240');
     return response;
@@ -179,7 +178,7 @@ test('reads routing outcome from X-OmniRoute-Decision, with the discrete provide
   } finally { withDecision.close(); }
 
   // When both headers are present the discrete X-OmniRoute-Provider is authoritative.
-  const both = server(() => {
+  const both = await server(() => {
     const response = Response.json({ model: 'test/model', choices: [{ message: { role: 'assistant', content: 'ok' } }] });
     response.headers.set('x-omniroute-decision', 'strategy=auto; provider=stale; latency_ms=10');
     response.headers.set('x-omniroute-provider', 'anthropic');
@@ -194,7 +193,7 @@ test('reads routing outcome from X-OmniRoute-Decision, with the discrete provide
   } finally { both.close(); }
 
   // A malformed or absent header leaves the tracker untouched.
-  const bare = server(() => Response.json({ model: 'm', choices: [{ message: { role: 'assistant', content: 'ok' } }] }));
+  const bare = await server(() => Response.json({ model: 'm', choices: [{ message: { role: 'assistant', content: 'ok' } }] }));
   try {
     const client = new OmniRouteClient({ endpoint: bare.url });
     await client.chat('m', []);
@@ -206,7 +205,7 @@ test('reads routing outcome from X-OmniRoute-Decision, with the discrete provide
 
 // Fake MCP streamable-HTTP transport: initialize establishes a session, then
 // tools/list and tools/call answer JSON-RPC calls carrying that session header.
-function mcpServer(config: { tools: unknown[]; callResult: { content: { type: string; text: string }[]; isError?: boolean } }): { url: string; close: () => void } {
+async function mcpServer(config: { tools: unknown[]; callResult: { content: { type: string; text: string }[]; isError?: boolean } }): Promise<{ url: string; close: () => void }> {
   const instance = http.createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
@@ -227,14 +226,12 @@ function mcpServer(config: { tools: unknown[]; callResult: { content: { type: st
     res.writeHead(body.status, Object.fromEntries(body.headers));
     res.end(await body.text());
   });
-  instance.listen(0);
-  const address = instance.address();
-  if (!address || typeof address === 'string') throw new Error('server did not bind');
-  return { url: `http://localhost:${address.port}`, close: () => instance.close() };
+  const port = await listenOnFreePort(instance);
+  return { url: `http://localhost:${port}`, close: () => instance.close() };
 }
 
 test('with a management token, listMcpTools() discovers the catalog and callMcpTool() runs it', async () => {
-  const mcp = mcpServer({
+  const mcp = await mcpServer({
     tools: [{ name: 'omniroute_check_quota', description: 'Quota used/total', inputSchema: { type: 'object', properties: {} } }],
     callResult: { content: [{ type: 'text', text: 'quota ok' }] },
   });
@@ -252,7 +249,7 @@ test('with a management token, listMcpTools() discovers the catalog and callMcpT
 });
 
 test('without a management token, MCP discovery is inert', async () => {
-  const live = server(() => Response.json({ ok: true }));
+  const live = await server(() => Response.json({ ok: true }));
   try {
     const client = new OmniRouteClient({ endpoint: live.url });
     assert.equal(client.hasMcpToken, false);
@@ -285,13 +282,13 @@ test('a blank endpoint or OMNIROUTE_URL falls back to the default', () => {
 
 // Fake gateway that answers a stream: the body is served verbatim as
 // text/event-stream, with whatever OmniRoute-style headers the case sets.
-function sseServer(body: string, headers: Record<string, string>): { url: string; close: () => void } {
+async function sseServer(body: string, headers: Record<string, string>): Promise<{ url: string; close: () => void }> {
   return server(() => new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream', ...headers } }));
 }
 
 test('usage: the cost-telemetry headers of a non-streaming reply feed context, output tokens and spend', async () => {
   let calls = 0;
-  const live = server(() => {
+  const live = await server(() => {
     calls += 1;
     // The body's usage is deliberately wrong so a double count would show.
     const response = Response.json({ model: 'test/model', choices: [{ message: { role: 'assistant', content: 'ok' } }], usage: { prompt_tokens: 999, completion_tokens: 999, total_tokens: 1998 } });
@@ -326,7 +323,7 @@ test('usage: the cost-telemetry headers of a non-streaming reply feed context, o
 });
 
 test('usage: without telemetry headers the body usage counts, and nothing is recorded for a reply with neither', async () => {
-  const withBody = server(() => Response.json({ model: 'm', choices: [{ message: { role: 'assistant', content: 'ok' } }], usage: { prompt_tokens: 70, completion_tokens: 5, total_tokens: 75 } }));
+  const withBody = await server(() => Response.json({ model: 'm', choices: [{ message: { role: 'assistant', content: 'ok' } }], usage: { prompt_tokens: 70, completion_tokens: 5, total_tokens: 75 } }));
   try {
     const client = new OmniRouteClient({ endpoint: withBody.url });
     await client.chat('m', []);
@@ -335,7 +332,7 @@ test('usage: without telemetry headers the body usage counts, and nothing is rec
     assert.equal(usage.tokensOut, 5);
     assert.equal(usage.costUsd, 0);
   } finally { withBody.close(); }
-  const bare = server(() => Response.json({ model: 'm', choices: [{ message: { role: 'assistant', content: 'ok' } }] }));
+  const bare = await server(() => Response.json({ model: 'm', choices: [{ message: { role: 'assistant', content: 'ok' } }] }));
   try {
     const client = new OmniRouteClient({ endpoint: bare.url });
     await client.chat('m', []);
@@ -353,7 +350,7 @@ test('usage: a stream counts its final usage chunk once, and the zeroed start he
     '',
   ].join('\n');
   // What OmniRoute sends at stream start: routing known, the rest not yet.
-  const live = sseServer(body, {
+  const live = await sseServer(body, {
     'x-omniroute-provider': 'anthropic',
     'x-omniroute-tokens-in': '0',
     'x-omniroute-tokens-out': '0',
@@ -391,7 +388,7 @@ test('usage: the SSE metadata trailer is the final word on a stream, and other c
     'data: [DONE]',
     '',
   ].join('\n');
-  const live = sseServer(body, { 'x-omniroute-provider': 'anthropic', 'x-omniroute-tokens-in': '0', 'x-omniroute-tokens-out': '0' });
+  const live = await sseServer(body, { 'x-omniroute-provider': 'anthropic', 'x-omniroute-tokens-in': '0', 'x-omniroute-tokens-out': '0' });
   try {
     const client = new OmniRouteClient({ endpoint: live.url });
     const result = await client.chatStream('auto/best-coding', [{ role: 'user', content: 'hi' }]);
@@ -409,7 +406,7 @@ test('usage: the SSE metadata trailer is the final word on a stream, and other c
 });
 
 test('listCatalog() keeps the context window each entry states, and listModels() still returns the ids', async () => {
-  const live = server(() => Response.json({ object: 'list', data: [
+  const live = await server(() => Response.json({ object: 'list', data: [
     { id: 'auto/best-coding', owned_by: 'combo', context_length: 1_048_576, max_input_tokens: 1_048_576 },
     { id: 'cc/claude-sonnet-4-6', owned_by: 'claude', context_length: 200_000 },
     { id: 'nebius/some-model', owned_by: 'nebius', max_input_tokens: 32_768 },
@@ -430,13 +427,13 @@ test('listCatalog() keeps the context window each entry states, and listModels()
     ]);
     assert.deepEqual(await client.listModels(), ['auto/best-coding', 'cc/claude-sonnet-4-6', 'nebius/some-model', 'openai/gpt-5.4', 'odd/entry']);
   } finally { live.close(); }
-  const empty = server(() => Response.json({ data: [] }));
+  const empty = await server(() => Response.json({ data: [] }));
   try { await assert.rejects(() => new OmniRouteClient({ endpoint: empty.url }).listCatalog(), (error: unknown) => error instanceof OmniRouteError); }
   finally { empty.close(); }
 });
 
 test('the model that answered is read from X-OmniRoute-Model, on a reply and at the end of a stream', async () => {
-  const reply = server(() => {
+  const reply = await server(() => {
     const response = Response.json({ model: 'omniroute', choices: [{ message: { role: 'assistant', content: 'ok' } }] });
     response.headers.set('x-omniroute-model', 'gpt-4o-mini');
     return response;
@@ -447,7 +444,7 @@ test('the model that answered is read from X-OmniRoute-Model, on a reply and at 
     assert.equal(client.snapshotMetrics().fallback.model, 'gpt-4o-mini');
   } finally { reply.close(); }
 
-  const stream = sseServer([
+  const stream = await sseServer([
     'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}',
     ': x-omniroute-model=claude-sonnet-4-6',
     'data: [DONE]',
