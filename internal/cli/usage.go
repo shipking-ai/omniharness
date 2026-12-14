@@ -127,6 +127,9 @@ func describeUsage(u *gateway.ConnectionUsage) string {
 // shortReason turns a gateway error into a few words for one line. A raw
 // "Get http://127.0.0.1:20128/api/usage/9f4b…" is noise in a list of 66 rows.
 func shortReason(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timed out"
+	}
 	var ge *gateway.Error
 	if errors.As(err, &ge) {
 		switch ge.Kind {
