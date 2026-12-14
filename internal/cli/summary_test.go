@@ -130,3 +130,35 @@ func TestSummaryReadsTypedArguments(t *testing.T) {
 		t.Errorf("the command came from the rendered text, not the field:\n%s", out.String())
 	}
 }
+
+// The summary says which route answered, because the model the user asked for
+// and the model that replied are often not the same one.
+func TestSummaryNamesTheRouteThatAnswered(t *testing.T) {
+	s := newRunSummary()
+	s.observe(payload(t, event.ModelResponded, event.ModelRespondedData{
+		Model: "auto/cheap", Provider: "nw", Strategy: "auto", Attempts: 2, CostUSD: 0.002,
+	}))
+	var buf bytes.Buffer
+	s.print(&buf, "sess1")
+	out := buf.String()
+	if !strings.Contains(out, "route") {
+		t.Fatalf("summary has no route line:\n%s", out)
+	}
+	for _, want := range []string{"nw", "auto", "fallback ×2"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("route line does not mention %q:\n%s", want, out)
+		}
+	}
+}
+
+// A gateway that names no route leaves no route line: an empty one would read
+// as a route that was chosen and not recorded.
+func TestSummaryOmitsTheRouteWhenTheGatewayDidNotNameOne(t *testing.T) {
+	s := newRunSummary()
+	s.observe(payload(t, event.ModelResponded, event.ModelRespondedData{Model: "auto/cheap"}))
+	var buf bytes.Buffer
+	s.print(&buf, "sess1")
+	if strings.Contains(buf.String(), "route") {
+		t.Fatalf("summary invented a route:\n%s", buf.String())
+	}
+}

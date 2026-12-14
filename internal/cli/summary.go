@@ -19,6 +19,13 @@ type runSummary struct {
 	costUSD float64
 	priced  bool
 
+	// route is the last route the gateway named: who answered, the strategy
+	// it applied and whether it had to fall back. Empty when it named none,
+	// so the summary can leave the line out rather than invent one.
+	routeProvider string
+	routeStrategy string
+	routeAttempts int
+
 	files []string
 	seen  map[string]bool
 
@@ -53,6 +60,11 @@ func (s *runSummary) observe(e event.Event) {
 		if d.CostUSD > 0 {
 			s.costUSD += d.CostUSD
 			s.priced = true
+		}
+		if d.Provider != "" || d.Strategy != "" {
+			s.routeProvider = d.Provider
+			s.routeStrategy = d.Strategy
+			s.routeAttempts = d.Attempts
 		}
 	case event.ToolRequested:
 		var d event.ToolRequestedData
@@ -103,6 +115,23 @@ func (s *runSummary) print(w io.Writer, sessionID string) {
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "summary")
 	fmt.Fprintf(w, "%-8s %s\n", "elapsed", formatDuration(time.Since(s.started)))
+
+	// Which route answered. The model the user asked for and the model that
+	// replied are often not the same one, and a fallback is worth knowing
+	// about after the run as much as during it.
+	if s.routeProvider != "" || s.routeStrategy != "" {
+		line := s.routeProvider
+		if s.routeStrategy != "" {
+			if line != "" {
+				line += " · "
+			}
+			line += s.routeStrategy
+		}
+		if s.routeAttempts > 1 {
+			line += fmt.Sprintf(" · fallback ×%d", s.routeAttempts)
+		}
+		fmt.Fprintf(w, "%-8s %s\n", "route", line)
+	}
 
 	if s.priced {
 		fmt.Fprintf(w, "%-8s $%.4f\n", "cost", s.costUSD)

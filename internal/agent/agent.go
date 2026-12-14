@@ -739,6 +739,9 @@ func (a *Agent) callModel(ctx context.Context, toolSpecs []gateway.ToolSpec, rol
 		// Provider is the route the gateway named, which the requested id (a
 		// combo) cannot tell you.
 		Model: modelRef, Provider: resp.Provider, TaskID: a.TaskID, AgentID: a.ID,
+		// The gateway's own account of the route: which strategy it applied
+		// and whether it had to fall back. Both come from the headers.
+		Strategy: resp.Strategy, Attempts: resp.Attempts,
 		TokensIn: usage.PromptTokens, TokensOut: usage.CompletionTokens, CostUSD: cost, Latency: latency,
 	})
 	_ = a.recordModelCall(req, resp, latency, nil)

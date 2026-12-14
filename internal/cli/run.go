@@ -229,13 +229,19 @@ func formatEvent(e event.Event) string {
 		if d.CostUSD > 0 {
 			cost = fmt.Sprintf("$%.4f ", d.CostUSD)
 		}
-		// The requested id can be a combo; the provider is the route that
-		// actually answered, and only the gateway knows it.
-		provider := ""
+		// The requested id can be a combo; the provider and the strategy are
+		// the route that actually answered, and only the gateway knows them.
+		route := ""
 		if d.Provider != "" {
-			provider = " via " + d.Provider
+			route = " via " + d.Provider
 		}
-		return fmt.Sprintf("model reply   %s%s (in=%d out=%d %s%s)", d.Model, provider, d.TokensIn, d.TokensOut, cost, formatDuration(d.Latency))
+		if d.Strategy != "" {
+			route += " · " + d.Strategy
+		}
+		if d.Attempts > 1 {
+			route += fmt.Sprintf(" · fallback ×%d", d.Attempts)
+		}
+		return fmt.Sprintf("model reply   %s%s (in=%d out=%d %s%s)", d.Model, route, d.TokensIn, d.TokensOut, cost, formatDuration(d.Latency))
 	case event.ModelFailed:
 		var d event.ModelFailedData
 		_ = json.Unmarshal(e.Data, &d)

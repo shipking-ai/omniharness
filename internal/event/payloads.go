@@ -233,10 +233,16 @@ func (*ModelDeltaData) EventType() Type { return ModelDelta }
 
 // ModelRespondedData accompanies ModelResponded.
 type ModelRespondedData struct {
-	Provider  string        `json:"provider,omitempty"`
-	Model     string        `json:"model"`
-	TaskID    string        `json:"taskId,omitempty"`
-	AgentID   string        `json:"agentId,omitempty"`
+	Provider string `json:"provider,omitempty"`
+	Model    string `json:"model"`
+	TaskID   string `json:"taskId,omitempty"`
+	AgentID  string `json:"agentId,omitempty"`
+	// Strategy is the routing strategy the gateway applied, from
+	// X-OmniRoute-Decision (`strategy=auto`). Empty when it named none.
+	Strategy string `json:"strategy,omitempty"`
+	// Attempts is how many upstream attempts the gateway needed, from
+	// X-OmniRoute-Fallback-Attempts. Zero means it did not say.
+	Attempts  int           `json:"attempts,omitempty"`
 	TokensIn  int64         `json:"tokensIn"`
 	TokensOut int64         `json:"tokensOut"`
 	CostUSD   float64       `json:"costUsd"`

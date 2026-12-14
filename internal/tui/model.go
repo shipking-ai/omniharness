@@ -196,6 +196,11 @@ type Model struct {
 	modelStats  []modelStat
 	modelStatID map[string]int
 	lastModel   string
+	// The route the gateway named for the last reply: who answered, the
+	// strategy it applied and whether it fell back. Shown in the footer.
+	lastProvider string
+	lastStrategy string
+	lastAttempts int
 
 	// Control.
 	running      bool
@@ -937,13 +942,16 @@ func (m *Model) applyEvent(e event.Event) {
 			m.metrics = telemetry.SessionMetrics{}
 		}
 		m.lastModel = d.Model
+		m.lastProvider = d.Provider
+		m.lastStrategy = d.Strategy
+		m.lastAttempts = d.Attempts
 		m.recordModelStat(d.Model, func(s *modelStat) {
 			s.TokensIn += d.TokensIn
 			s.TokensOut += d.TokensOut
 			s.Cost += d.CostUSD
 			s.LastState = "ok"
 		})
-		m.chat(chatHarness, fmt.Sprintf("model reply %s (%d+%d tok, $%.4f)", d.Model, d.TokensIn, d.TokensOut, d.CostUSD))
+		m.chat(chatHarness, replyLine(d))
 	case event.RepairStarted:
 		var d event.RepairData
 		decode(e, &d)
@@ -1046,6 +1054,27 @@ func (m *Model) recordModelStat(id string, mutate func(*modelStat)) {
 		m.modelStats = append(m.modelStats, modelStat{ID: id})
 	}
 	mutate(&m.modelStats[idx])
+}
+
+// replyLine is one reply as the chat shows it: the model, the route the
+// gateway named, and a cost only when one was measured. A "$0.0000" for an
+// unpriced reply reads as "this call was free".
+func replyLine(d event.ModelRespondedData) string {
+	line := "model reply " + d.Model
+	if d.Provider != "" {
+		line += " via " + d.Provider
+	}
+	if d.Strategy != "" {
+		line += " · " + d.Strategy
+	}
+	if d.Attempts > 1 {
+		line += fmt.Sprintf(" · fallback ×%d", d.Attempts)
+	}
+	line += fmt.Sprintf(" (%d+%d tok", d.TokensIn, d.TokensOut)
+	if d.CostUSD > 0 {
+		line += fmt.Sprintf(", $%.4f", d.CostUSD)
+	}
+	return line + ")"
 }
 
 func (m *Model) chat(k chatKind, text string) {

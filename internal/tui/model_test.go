@@ -370,3 +370,35 @@ func TestModelShowsTheReplyWhileItStreams(t *testing.T) {
 		t.Fatalf("the live preview outlived the reply:\n%s", m.View())
 	}
 }
+
+// The footer names the model that answered and its provider, and shows a cost
+// only when the gateway measured one: "$0.000" reads as "this run was free".
+func TestFooterNamesTheAnsweringModelAndHidesAnUnpricedCost(t *testing.T) {
+	m, _ := newTestModel(t)
+	m.width, m.height = 100, 30
+	m.metrics.CostUSD = 0
+
+	raw, err := json.Marshal(event.ModelRespondedData{
+		Model: "auto/cheap", Provider: "nw", Strategy: "auto", Attempts: 2,
+		TokensIn: 10, TokensOut: 5,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _ = update(t, m, eventMsg{E: event.Event{Type: event.ModelResponded, Data: raw}})
+
+	// The footer itself, not the whole screen: the chat line also names the
+	// provider, and a test that reads the screen would pass without this.
+	footer := m.renderFooter()
+	if !strings.Contains(footer, "via nw") {
+		t.Fatalf("the footer does not name the provider that answered:\n%s", footer)
+	}
+	if strings.Contains(footer, "$0.000") {
+		t.Fatalf("an unpriced run shows a cost:\n%s", footer)
+	}
+
+	m.metrics.CostUSD = 0.0042
+	if !strings.Contains(m.renderFooter(), "$0.004") {
+		t.Fatalf("a priced run shows no cost:\n%s", m.renderFooter())
+	}
+}

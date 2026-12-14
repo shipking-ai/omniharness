@@ -224,7 +224,7 @@ func (m *Model) renderFooter() string {
 		input = m.styles.accent.Render("> ") + m.input.View()
 	}
 
-	status := m.styles.muted.Render(fmt.Sprintf("$%.3f  %s", m.metrics.CostUSD, m.cfg.Models.Default))
+	status := m.styles.muted.Render(m.statusLine())
 	shortcuts := m.styles.footer.Render("Ctrl+O model  Ctrl+A sessions  Ctrl+K key  ? help")
 
 	return lipgloss.JoinHorizontal(lipgloss.Left,
@@ -232,6 +232,23 @@ func (m *Model) renderFooter() string {
 		lipgloss.NewStyle().Width(m.width/4).Align(lipgloss.Center).Render(status),
 		lipgloss.NewStyle().Width(m.width).Align(lipgloss.Right).Render(shortcuts),
 	)
+}
+
+// statusLine is the footer's one fact: what answered, and what it cost when
+// the gateway priced it. An unpriced run shows no figure at all — "$0.000"
+// reads as "this run was free", which is a claim nobody measured.
+func (m *Model) statusLine() string {
+	route := m.cfg.Models.Default
+	if m.lastModel != "" {
+		route = m.lastModel
+	}
+	if m.lastProvider != "" {
+		route += " via " + m.lastProvider
+	}
+	if m.metrics.CostUSD > 0 {
+		return fmt.Sprintf("$%.3f  %s", m.metrics.CostUSD, route)
+	}
+	return route
 }
 
 // renderBoot shows the boot sequence: a plain wordmark and the checks as they

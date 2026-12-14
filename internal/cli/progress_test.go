@@ -202,3 +202,31 @@ func TestProgressCountsStreamedText(t *testing.T) {
 		t.Fatalf("a non-terminal got a stream line per chunk: %q", piped.String())
 	}
 }
+
+// The reply line names the route the gateway took and says when a fallback
+// happened. "via nw" alone leaves the reader guessing why a different model
+// answered than the one they asked for.
+func TestProgressNamesTheRouteAndFallback(t *testing.T) {
+	var buf bytes.Buffer
+	p := newProgress(&buf, false, false)
+	p.Observe(eventOf(t, event.ModelResponded, event.ModelRespondedData{
+		Model: "auto/cheap", Provider: "nw", Strategy: "auto", Attempts: 2,
+		TokensIn: 10, TokensOut: 5, CostUSD: 0.002,
+	}))
+	out := buf.String()
+	for _, want := range []string{"via nw", "auto", "fallback ×2"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("reply line %q does not mention %q", out, want)
+		}
+	}
+
+	// No fallback note when the gateway needed one attempt.
+	var one bytes.Buffer
+	p2 := newProgress(&one, false, false)
+	p2.Observe(eventOf(t, event.ModelResponded, event.ModelRespondedData{
+		Model: "auto/cheap", Provider: "nw", Strategy: "single", Attempts: 1,
+	}))
+	if strings.Contains(one.String(), "fallback") {
+		t.Fatalf("a single-attempt reply claims a fallback: %q", one.String())
+	}
+}
