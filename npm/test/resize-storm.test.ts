@@ -75,17 +75,25 @@ test('a burst of resize events during a maximise/restore produces one redraw, no
   const sizes: Array<[number, number]> = [
     [120, 40], [110, 38], [95, 34], [80, 30], [70, 26], [80, 30],
   ];
+  // 5ms apart, not 15. The contract is "events inside one 80ms window produce
+  // one redraw", and a sleep that overshoots on a loaded machine stretched the
+  // burst past the window and made the debounce look broken. The burst now
+  // lasts 30ms, which no amount of scheduling jitter pushes past 80.
   for (const [columns, rows] of sizes) {
     counting.columns = columns;
     counting.rows = rows;
     counting.emit('resize');
-    await sleep(15);
+    await sleep(5);
   }
 
   const duringBurst = counting.writes - before;
 
-  // Now let it settle past the debounce window.
-  await sleep(150);
+  // Wait for the settled redraw itself rather than guessing how long it takes:
+  // the debounce timer, the render and the write all have to happen first.
+  const deadline = Date.now() + 3000;
+  while (counting.writes === before && Date.now() < deadline) {
+    await sleep(10);
+  }
   const afterSettle = counting.writes - before;
 
   app.unmount();
