@@ -29,6 +29,25 @@ class FakeStdout extends Writable {
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const strip = (s: string): string => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\x1b[()][0-9A-Z]/g, '');
 
+/** Wait until `check` is true, up to a deadline. */
+async function waitFor(check: () => boolean, deadlineMs = 10_000): Promise<void> {
+  const deadline = Date.now() + deadlineMs;
+  while (!check()) {
+    if (Date.now() > deadline) return; // the caller's assertion shows the frame
+    await sleep(10);
+  }
+}
+
+/** Wait until the rendered frame satisfies `check`, then return that frame. */
+async function waitForText(
+  stdout: { output: string },
+  check: (text: string) => boolean,
+  deadlineMs = 10_000,
+): Promise<string> {
+  await waitFor(() => check(strip(stdout.output)), deadlineMs);
+  return strip(stdout.output);
+}
+
 const sse = (chunks: unknown[]): string =>
   chunks.map((c) => `data: ${JSON.stringify(c)}`).join('\n') + '\ndata: [DONE]\n';
 
@@ -113,16 +132,15 @@ test('CRAZY mode: a planned run fans out and the swarm rail shows every worker l
   try {
     await sleep(120);
     stdin.write('build the retry work');
-    await sleep(60);
+    await sleep(60); // separate chunk, so Ink reads Enter as a key and not as paste
     stdin.write('\r'); // submit → engine.run() plans, then startRun() calls engine.runSwarm()
 
-    // Poll until the swarm finishes (all three lanes report done).
-    let text = '';
-    for (let i = 0; i < 80; i += 1) {
-      text = strip(stdout.output);
-      if (/3\/3 lanes done/.test(text)) break;
-      await sleep(50);
-    }
+    // Wait until the rail reports what this test asserts. The old 80 x 50ms
+    // budget (4s) failed whenever the machine was slow, which said nothing
+    // about whether the swarm worked. The limit below is only a stop for a
+    // swarm that never reports at all, so a broken run still ends here
+    // instead of hanging the suite.
+    const text = await waitForText(stdout, (frame) => /3\/3 lanes done/.test(frame), 120_000);
 
     assert.match(text, /swarm/, 'the swarm rail rendered');
     assert.match(text, /3\/3 lanes done/, 'all three worker lanes completed');
