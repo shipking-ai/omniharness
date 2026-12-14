@@ -35,7 +35,7 @@ func newRunCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "run [prompt]",
-		Short: "Analyze and execute a task",
+		Short: "Do one task from the command line and print the result",
 		Long: `Analyzes a task, selects a strategy, orchestrates agents and routes model
 execution through OmniRoute. The prompt may be given as an argument, with
 --prompt, or read from a file with --file.`,
@@ -79,7 +79,8 @@ execution through OmniRoute. The prompt may be given as an argument, with
 				sessionID = ss.ID
 			}
 
-			stop := streamProgress(rt, sessionID, prog)
+			sum := newRunSummary()
+			stop := streamProgress(rt, sessionID, prog, sum)
 			defer stop()
 
 			runCtx, cancel := context.WithCancel(cmd.Context())
@@ -106,6 +107,7 @@ execution through OmniRoute. The prompt may be given as an argument, with
 				return printTaskJSON(tsk)
 			}
 			printTaskResult(tsk)
+			sum.print(os.Stdout, sessionID)
 			return nil
 		},
 	}
@@ -163,7 +165,7 @@ func installInterrupt(cancel context.CancelFunc) {
 // streamProgress forwards one session's events to the progress printer. It
 // runs for every invocation, not only --headless: silence while a task runs is
 // the difference between a slow run and a hung one.
-func streamProgress(rt *runtime.Runtime, sessionID string, prog *progress) func() {
+func streamProgress(rt *runtime.Runtime, sessionID string, prog *progress, sum *runSummary) func() {
 	ch, cancel := rt.Bus.Subscribe(512)
 	done := make(chan struct{})
 	go func() {
@@ -173,6 +175,11 @@ func streamProgress(rt *runtime.Runtime, sessionID string, prog *progress) func(
 				continue
 			}
 			prog.Observe(e)
+			// One stream, two readers: the progress line shows what is happening,
+			// the summary keeps the parts that outlive the run.
+			if sum != nil {
+				sum.observe(e)
+			}
 		}
 	}()
 	return func() {

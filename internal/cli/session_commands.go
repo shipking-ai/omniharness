@@ -22,7 +22,9 @@ func newResumeCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "resume <session>",
-		Short: "Resume a session's most recent task",
+		Short: "Pick a session up again at its last task",
+		Example: `  omniharness resume ses_9f2c1d7a
+  omniharness resume ses_9f2c1d7a --task tsk_44b1`,
 		Long: `Resumes the most recent task of a session. The task's profile, strategy and
 artifacts are reused; agents continue from the stored transcript.`,
 		Args: cobra.ExactArgs(1),
@@ -60,7 +62,8 @@ artifacts are reused; agents continue from the stored transcript.`,
 			}
 
 			prog := newProgress(os.Stderr, !headless && isTerminal(os.Stderr), false)
-			stop := streamProgress(rt, ss.ID, prog)
+			sum := newRunSummary()
+			stop := streamProgress(rt, ss.ID, prog, sum)
 			defer stop()
 
 			resumed, err := rt.RunTask(cmd.Context(), ss.ID, tsk.Spec.Prompt, runtime.RunOptions{
@@ -86,8 +89,12 @@ artifacts are reused; agents continue from the stored transcript.`,
 func newSessionsCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "sessions",
-		Short: "List sessions and their metrics",
-		Args:  cobra.NoArgs,
+		Short: "List the sessions on this machine, newest first",
+		Example: `  omniharness sessions
+  omniharness sessions --json`,
+		Long: `Shows each session with its tasks and what they cost, when the gateway priced
+them. The id is the one resume and log take.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			rt, err := newRuntime(cmd.Context())
 			if err != nil {
@@ -118,9 +125,12 @@ func newSessionsCmd() *cobra.Command {
 
 func newLogCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:   "log <session>",
-		Short: "Print the persisted event log of a session",
-		Args:  cobra.ExactArgs(1),
+		Use:     "log <session>",
+		Short:   "Print everything one session did, in order",
+		Example: `  omniharness log ses_9f2c1d7a`,
+		Long: `Reads the saved event log for a session and prints it in order, one line per
+event. This is the record a run leaves behind; nothing here is regenerated.`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			rt, err := newRuntime(cmd.Context())
 			if err != nil {
