@@ -91,8 +91,12 @@ execution through OmniRoute. It is local-first and headless-capable.`,
 func newStartCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "start",
-		Short: "Start the harness: authenticate (prompts for a key if needed) and open the cockpit",
-		Args:  cobra.NoArgs,
+		Short: "Open the legacy Go cockpit (the supported terminal UI is npm install -g omniharness-cli)",
+		Long: "Open the legacy Go cockpit in this terminal.\n\n" +
+			"The supported terminal UI is the npm package: npm install -g omniharness-cli,\n" +
+			"then run `omniharness`. This command authenticates the same way and opens\n" +
+			"the Go cockpit, which is kept for scripting and for a machine without Node.",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runTUI(cmd.Context(), rootOpts)
 		},
@@ -102,8 +106,11 @@ func newStartCmd() *cobra.Command {
 func newTUISubCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "tui",
-		Short: "Launch the terminal UI",
-		Args:  cobra.NoArgs,
+		Short: "Open the legacy Go cockpit (install omniharness-cli for the supported TUI)",
+		Long: "Open the legacy Go cockpit.\n\n" +
+			"The terminal UI people install is the npm package:\n" +
+			"npm install -g omniharness-cli, then run `omniharness`.",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runTUI(cmd.Context(), rootOpts)
 		},
