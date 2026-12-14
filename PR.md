@@ -77,17 +77,16 @@ cd npm && npm run dev         # the npm terminal UI
 - `go test ./...` — 28 packages pass
 - `scripts/check-versions.sh` — pass
 - `npm run typecheck` — pass, both configs
-- `npm test` — 328 tests. Three runs in a row passed 328 / 0 while the machine
-  was idle. Three more runs after the timing fixes, with a video transcode
-  (`HandBrake`) using about seven cores, gave 320 / 8, 320 / 8 and 316 / 12.
-  Every failure there is a load failure, not a product failure: child
-  processes that did not start (`0xC0000142`), a burst stretched past its
-  debounce window, and a swarm that stalled after its first tool call. One
-  more run after the two debounce tests moved to mock timers gave 319 / 9,
-  again with `HandBrake` running; that run had four `fetch failed` (a stub
-  server that reset the connection) and the same child-process failures. Green
-  three times in a row is not yet recorded after the last five test-only
-  commits.
+- `npm test` — 328 tests. Three runs in a row on an idle machine, after every
+  test-only fix, gave **328 / 0**, **328 / 0** and **328 / 0** (8.5 s, 9.4 s,
+  8.9 s).
+
+  The earlier runs on the same branch ran beside a video transcode with about
+  seven cores busy. Those runs gave 320 / 8, 320 / 8, 316 / 12 and 319 / 9.
+  Every failure there was load, not product: child processes that did not start
+  (`0xC0000142`), a burst stretched past its debounce window, a swarm that
+  stalled after its first tool call, and stub servers that reset the
+  connection (`fetch failed`). They are gone on an idle machine.
 
 ## Not verified
 
@@ -97,8 +96,5 @@ cd npm && npm run dev         # the npm terminal UI
 - The desktop window was never opened on this machine.
 - `doctor --fix` writing a combo was tested against a dead endpoint; the live
   catalog branch was not exercised.
-- The suite could not be run clean on this machine: a video transcode kept
-  the CPU busy, and the last three runs failed 8 to 12 tests each. All of them
-  were timing or process-start failures. They need a rerun on an idle machine.
 
 - Node here is v26.8.2. CI pins Node 24.
