@@ -9,6 +9,7 @@ import { PassThrough, Writable } from 'node:stream';
 import React from 'react';
 import { render } from 'ink';
 import { TerminalInterface } from '../src/ui/terminalInterface.js';
+import { KITTY_QUERY } from '../src/ui/keys.js';
 import type { HarnessEvent, MastraEngine } from '../src/agent/agentLoop.js';
 
 class FakeStdin extends PassThrough {
@@ -29,6 +30,25 @@ class FakeStdout extends Writable {
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Wait until `check` is true, up to a deadline. */
+async function waitFor(check: () => boolean, deadlineMs = 10_000): Promise<void> {
+  const deadline = Date.now() + deadlineMs;
+  while (!check()) {
+    if (Date.now() > deadline) return; // the caller's assertion shows the frame
+    await sleep(10);
+  }
+}
+
+/** Wait until the rendered frame satisfies `check`, then return that frame. */
+async function waitForText(
+  stdout: { output: string },
+  check: (text: string) => boolean,
+  deadlineMs = 10_000,
+): Promise<string> {
+  await waitFor(() => check(stripAnsi(stdout.output)), deadlineMs);
+  return stripAnsi(stdout.output);
+}
 
 const stripAnsi = (text: string): string => text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\x1b[()][0-9A-Z]/g, '');
 
@@ -75,8 +95,10 @@ test('status line tells the user to use Ctrl+J when the kitty query is unanswere
   const stdin = new FakeStdin();
   const stdout = new FakeStdout();
   const instance = render(React.createElement(TerminalInterface, { engine: makeEngine() }), { stdin: asStdin(stdin), stdout: asStdout(stdout), stderr: asStdout(new FakeStdout()) });
-  await sleep(450); // kitty detection timeout is 300ms; no answer arrives
-  const text = stripAnsi(stdout.output);
+  // No answer arrives, so the key-detection timeout decides which line the
+  // status bar shows. Wait for that line instead of sleeping past 300ms: a
+  // fixed sleep covers the timeout plus the render only on an idle machine.
+  const text = await waitForText(stdout, (frame) => frame.includes('Ctrl+J inserts a newline'));
   // One short line: the long explanation wrapped to two rows at 80 columns
   // and pushed the footer off the screen.
   assert.match(text, /Ctrl\+J inserts a newline/);
@@ -90,10 +112,12 @@ test('status line confirms kitty protocol when the terminal answers the query', 
   const stdin = new FakeStdin();
   const stdout = new FakeStdout();
   const instance = render(React.createElement(TerminalInterface, { engine: makeEngine() }), { stdin: asStdin(stdin), stdout: asStdout(stdout), stderr: asStdout(new FakeStdout()) });
-  await sleep(30);
+  // The component registers its probe listener before it writes the query, so
+  // once the query is on the wire an answer cannot be missed. Answering after
+  // a fixed delay raced the 300ms timeout on a slow machine.
+  await waitFor(() => stdout.output.includes(KITTY_QUERY));
   stdin.write('\x1b[?1u'); // kitty query answer: ESC[? flags u
-  await sleep(50);
-  const text = stripAnsi(stdout.output);
+  const text = await waitForText(stdout, (frame) => frame.includes('Shift+Enter inserts a newline'));
   assert.match(text, /Shift\+Enter inserts a newline/);
   assert.doesNotMatch(text, /Ctrl\+J inserts a newline/);
   // Ctrl+M stays the mode key on kitty terminals.
