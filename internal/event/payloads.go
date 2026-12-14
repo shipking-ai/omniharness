@@ -246,6 +246,12 @@ type ToolRequestedData struct {
 	Input   string `json:"input,omitempty"` // truncated for logs
 	Risk    string `json:"risk"`
 	AgentID string `json:"agentId,omitempty"`
+	// Path and Command are the two arguments a reader acts on, carried as the
+	// strings the tool was actually given. A client that searched Input for
+	// them was reading a truncated rendering of JSON and could come back empty
+	// on a call that named a file perfectly well.
+	Path    string `json:"path,omitempty"`
+	Command string `json:"command,omitempty"`
 }
 
 func (*ToolRequestedData) EventType() Type { return ToolRequested }

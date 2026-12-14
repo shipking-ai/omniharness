@@ -26,13 +26,13 @@ func TestSummaryReportsWhatTheRunDid(t *testing.T) {
 	s := newRunSummary()
 	s.observe(payload(t, event.ModelResponded, event.ModelRespondedData{CostUSD: 0.0042}))
 	s.observe(payload(t, event.ToolRequested, event.ToolRequestedData{
-		Tool: "write_file", Input: `{"path":"internal/cli/run.go","content":"x"}`}))
+		Tool: "write_file", Path: "internal/cli/run.go"}))
 	s.observe(payload(t, event.ToolRequested, event.ToolRequestedData{
-		Tool: "run_command", Input: `{"command":"go test ./internal/cli"}`}))
+		Tool: "run_command", Command: "go test ./internal/cli"}))
 	s.observe(payload(t, event.ToolCompleted, event.ToolFinishedData{
 		Tool: "run_command", Status: "completed", Duration: 1200 * time.Millisecond}))
 	s.observe(payload(t, event.ToolRequested, event.ToolRequestedData{
-		Tool: "run_command", Input: `{"command":"go vet ./..."}`}))
+		Tool: "run_command", Command: "go vet ./..."}))
 	s.observe(payload(t, event.ToolFailed, event.ToolFinishedData{
 		Tool: "run_command", Status: "failed", Duration: 300 * time.Millisecond}))
 	s.observe(payload(t, event.EvaluationComplete, event.EvaluationCompletedData{
@@ -75,10 +75,10 @@ func TestSummaryCountsEachFileOnce(t *testing.T) {
 	s := newRunSummary()
 	for i := 0; i < 5; i++ {
 		s.observe(payload(t, event.ToolRequested, event.ToolRequestedData{
-			Tool: "write_file", Input: `{"path":"a.go","content":"x"}`}))
+			Tool: "write_file", Path: "a.go"}))
 	}
 	s.observe(payload(t, event.ToolRequested, event.ToolRequestedData{
-		Tool: "write_file", Input: `{"path":"b.go","content":"x"}`}))
+		Tool: "write_file", Path: "b.go"}))
 
 	var out bytes.Buffer
 	s.print(&out, "ses_1")
@@ -87,17 +87,19 @@ func TestSummaryCountsEachFileOnce(t *testing.T) {
 	}
 }
 
-// A check whose arguments were clipped out of the event is still reported, in
-// words that say the command was not recorded, rather than dropped.
-func TestSummaryKeepsACheckWithNoRecordedCommand(t *testing.T) {
+// A check whose command was never announced is still named, by its tool, and
+// never described as a missing record.
+func TestSummaryNamesACheckWithNoCommand(t *testing.T) {
 	s := newRunSummary()
-	s.observe(payload(t, event.ToolRequested, event.ToolRequestedData{Tool: "run_command"}))
 	s.observe(payload(t, event.ToolCompleted, event.ToolFinishedData{Tool: "run_command", Status: "denied"}))
 
 	var out bytes.Buffer
 	s.print(&out, "ses_1")
-	if !strings.Contains(out.String(), "(command not recorded)") {
-		t.Errorf("the check was dropped or mislabelled:\n%s", out.String())
+	if strings.Contains(out.String(), "not recorded") {
+		t.Errorf("the summary admits to a gap it could name:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "run_command") {
+		t.Errorf("the check lost its name:\n%s", out.String())
 	}
 	// A denied command is not a pass.
 	if !strings.Contains(out.String(), "1 run, 0 passed") {
@@ -105,15 +107,26 @@ func TestSummaryKeepsACheckWithNoRecordedCommand(t *testing.T) {
 	}
 }
 
-func TestArgFieldReadsOnlyItsOwnKey(t *testing.T) {
-	in := `{"command":"go test ./x","timeout":30}`
-	if got := argField(in, "command"); got != "go test ./x" {
-		t.Errorf("command = %q", got)
+// The path and the command come from the fields the tool was given, so a long
+// argument list cannot hide either one.
+func TestSummaryReadsTypedArguments(t *testing.T) {
+	s := newRunSummary()
+	s.observe(payload(t, event.ToolRequested, event.ToolRequestedData{
+		Tool: "write_file", Path: "internal/cli/summary.go",
+		Input: `{"content":"` + strings.Repeat("x", 400) + `"}`,
+	}))
+	s.observe(payload(t, event.ToolRequested, event.ToolRequestedData{
+		Tool: "run_command", Command: "go test ./...",
+		Input: `{"timeout":30}`,
+	}))
+	s.observe(payload(t, event.ToolCompleted, event.ToolFinishedData{Tool: "run_command", Status: "completed"}))
+
+	var out bytes.Buffer
+	s.print(&out, "ses_1")
+	if !strings.Contains(out.String(), "internal/cli/summary.go") {
+		t.Errorf("the edited file came from the rendered text, not the field:\n%s", out.String())
 	}
-	if got := argField(in, "path"); got != "" {
-		t.Errorf("a missing key returned %q", got)
-	}
-	if got := argField(`{"path":"a.go"`, "path"); got != "a.go" {
-		t.Errorf("a clipped argument was lost: %q", got)
+	if !strings.Contains(out.String(), "go test ./...") {
+		t.Errorf("the command came from the rendered text, not the field:\n%s", out.String())
 	}
 }

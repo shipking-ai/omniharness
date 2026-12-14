@@ -24,14 +24,15 @@ type runSummary struct {
 
 	checks []checkRun
 
-	// pending holds the arguments of a tool call that has been requested and
-	// not yet finished, keyed by tool name, so a check can be printed with the
-	// command it ran rather than only its name.
+	// pending holds the path or command of a call that has been requested and
+	// not yet finished, keyed by tool name, so a check prints the command it
+	// ran rather than only the tool it ran.
 	pending map[string][]string
 }
 
 // checkRun is one command a run used to prove its work, and how it ended.
 type checkRun struct {
+	tool    string
 	command string
 	status  string
 	took    time.Duration
@@ -58,13 +59,13 @@ func (s *runSummary) observe(e event.Event) {
 		if json.Unmarshal(e.Data, &d) != nil {
 			return
 		}
-		if d.Tool == "write_file" {
-			if p := argField(d.Input, "path"); p != "" && !s.seen[p] {
-				s.seen[p] = true
-				s.files = append(s.files, p)
-			}
+		// Path and Command are the fields the tool was given, not a rendering of
+		// them, so a call that names a file always names it here.
+		if d.Tool == "write_file" && d.Path != "" && !s.seen[d.Path] {
+			s.seen[d.Path] = true
+			s.files = append(s.files, d.Path)
 		}
-		s.pending[d.Tool] = append(s.pending[d.Tool], d.Input)
+		s.pending[d.Tool] = append(s.pending[d.Tool], d.Command)
 	case event.ToolCompleted, event.ToolFailed:
 		var d event.ToolFinishedData
 		if json.Unmarshal(e.Data, &d) != nil {
@@ -73,12 +74,13 @@ func (s *runSummary) observe(e event.Event) {
 		if d.Tool != "run_command" {
 			return
 		}
-		var input string
+		var command string
 		if q := s.pending[d.Tool]; len(q) > 0 {
-			input, s.pending[d.Tool] = q[0], q[1:]
+			command, s.pending[d.Tool] = q[0], q[1:]
 		}
 		s.checks = append(s.checks, checkRun{
-			command: argField(input, "command"),
+			tool:    d.Tool,
+			command: command,
 			status:  d.Status,
 			took:    d.Duration,
 		})
@@ -89,32 +91,6 @@ func (s *runSummary) observe(e event.Event) {
 		}
 		s.checks = append(s.checks, checkRun{command: d.Evaluator, status: d.Outcome})
 	}
-}
-
-// argField pulls one string field out of a tool call's JSON arguments. The
-// event carries those arguments clipped, so a field that did not survive the
-// clip comes back empty and the summary says less rather than guessing.
-func argField(input, field string) string {
-	key := `"` + field + `"`
-	i := strings.Index(input, key)
-	if i < 0 {
-		return ""
-	}
-	rest := strings.TrimLeft(input[i+len(key):], " \t")
-	if !strings.HasPrefix(rest, ":") {
-		return ""
-	}
-	rest = strings.TrimLeft(rest[1:], " \t")
-	if !strings.HasPrefix(rest, `"`) {
-		return ""
-	}
-	rest = rest[1:]
-	// The closing quote may have been clipped away; the value up to the end is
-	// still the value.
-	if k := strings.Index(rest, `"`); k >= 0 {
-		return rest[:k]
-	}
-	return strings.TrimSuffix(rest, "}")
 }
 
 // print writes the summary. Every line is a fact from the stream; a figure that
@@ -151,9 +127,12 @@ func (s *runSummary) print(w io.Writer, sessionID string) {
 		}
 		fmt.Fprintf(w, "%-8s %d run, %d passed\n", "checks", len(s.checks), passed)
 		for _, c := range s.checks {
+			// The command is a field now, so this fallback is only reached by an
+			// evaluator (which has no command) — and it names the tool rather
+			// than admitting to a gap.
 			name := c.command
 			if name == "" {
-				name = "(command not recorded)"
+				name = c.tool
 			}
 			took := ""
 			if c.took > 0 {

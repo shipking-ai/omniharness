@@ -680,6 +680,16 @@ func (a *Agent) recordModelCall(req gateway.ChatRequest, resp *gateway.ChatRespo
 	})
 }
 
+// stringArg reads one string argument of a tool call, as the tool received it.
+// The event carries Path and Command from here so a client reads a field
+// instead of parsing the rendered argument text.
+func stringArg(args map[string]any, key string) string {
+	if v, ok := args[key].(string); ok {
+		return v
+	}
+	return ""
+}
+
 // executeToolCall runs one tool call through policy and returns the
 // observation string fed back to the model.
 func (a *Agent) executeToolCall(ctx context.Context, tc gateway.ToolCall, roleCfg RoleConfig) string {
@@ -705,6 +715,7 @@ func (a *Agent) executeToolCall(ctx context.Context, tc gateway.ToolCall, roleCf
 
 	a.publish(&event.ToolRequestedData{
 		Tool: name, Input: text.Clip(tc.Function.Arguments, 200), Risk: string(spec.Risk), AgentID: a.ID,
+		Path: stringArg(args, "path"), Command: stringArg(args, "command"),
 	})
 
 	// Validate before policy, not after: a malformed call is the model's
