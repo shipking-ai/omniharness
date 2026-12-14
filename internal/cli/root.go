@@ -110,13 +110,26 @@ func newTUISubCmd() *cobra.Command {
 	}
 }
 
+// configPath is where the config file is read from: --config, then
+// OMNIHARNESS_CONFIG, then ~/.omniharness.toml.
+//
+// The environment variable exists so a test or a wrapper can point at a config
+// of its own. Without it the CLI test suite read the developer's home config,
+// which holds an MCP server list — so `go test ./...` started whatever servers
+// that file named.
+func configPath() string {
+	if rootOpts.ConfigPath != "" {
+		return rootOpts.ConfigPath
+	}
+	if v := os.Getenv("OMNIHARNESS_CONFIG"); v != "" {
+		return v
+	}
+	return config.DefaultPath()
+}
+
 // loadConfig resolves the effective configuration from flags + file + env.
 func loadConfig() (config.Config, error) {
-	path := rootOpts.ConfigPath
-	if path == "" {
-		path = config.DefaultPath()
-	}
-	cfg, err := config.Load(path)
+	cfg, err := config.Load(configPath())
 	if err != nil {
 		return cfg, err
 	}
@@ -187,14 +200,18 @@ func runTUI(ctx context.Context, opts RootOptions) error {
 		return fmt.Errorf("runtime: %w", err)
 	}
 	defer rt.Close()
+	// Before asking for anything, answer the question a first run hits: can
+	// this machine reach its gateway, and is the rest of the setup sane? A
+	// failure here names one next step instead of a stack of errors.
+	report := preflight(ctx, cfg, rt)
+	report.Print(os.Stderr)
+	if !report.OK {
+		return fmt.Errorf("%s", report.Summary)
+	}
 	if err := ensureAuth(ctx, rt, cfg, authPrompter{interactive: isTerminal(os.Stdin), stdin: os.Stdin}); err != nil {
 		return err
 	}
-	configPath := rootOpts.ConfigPath
-	if configPath == "" {
-		configPath = config.DefaultPath()
-	}
-	return tui.Run(cfg, rt, configPath)
+	return tui.Run(cfg, rt, configPath())
 }
 
 // isTerminal reports whether f is attached to an interactive terminal.

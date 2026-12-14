@@ -163,7 +163,7 @@ func newDoctorCmd() *cobra.Command {
 			// Endpoint reachability, independent of auth.
 			switch diag.State {
 			case gateway.AuthUnreachable:
-				check("omniroute endpoint", false, fmt.Sprintf("%s unreachable (%s)", cfg.OmniRoute.Endpoint, diag.Detail))
+				check("omniroute endpoint", false, fmt.Sprintf("%s unreachable (%s) — start OmniRoute, then re-run `omniharness doctor`", cfg.OmniRoute.Endpoint, diag.Detail))
 			default:
 				check("omniroute endpoint", true, fmt.Sprintf("%s reachable (HTTP %d)", cfg.OmniRoute.Endpoint, diag.Status))
 			}
@@ -176,7 +176,19 @@ func newDoctorCmd() *cobra.Command {
 				keyMask = "key_" + last4(cfg.OmniRoute.APIKey)
 			}
 			authOK := diag.State == gateway.AuthOK || diag.State == gateway.AuthNotRequired
-			check("omniroute auth", authOK, fmt.Sprintf("%s [%s] (%s)", authLabel(diag.State), keyMask, diag.Detail))
+			// A failing auth line names the one command that fixes it. Which
+			// command depends on the state: a rejected key means the key is
+			// wrong, an absent one means it was never given.
+			authDetail := fmt.Sprintf("%s [%s] (%s)", authLabel(diag.State), keyMask, diag.Detail)
+			if !authOK {
+				switch diag.State {
+				case gateway.AuthRejected:
+					authDetail += " — compare OMNIROUTE_API_KEY with the key OmniRoute was started with, then re-run `omniharness doctor`"
+				case gateway.AuthNotConfigured:
+					authDetail += " — run `omniharness start` to paste a key, or set OMNIROUTE_API_KEY"
+				}
+			}
+			check("omniroute auth", authOK, authDetail)
 
 			// OmniRoute's own live routing-quality snapshot — not a table this
 			// codebase maintains, the gateway's actual confidence-adjusted read
@@ -239,7 +251,7 @@ func newDoctorCmd() *cobra.Command {
 				fmt.Println(string(b))
 			}
 			if failures > 0 {
-				return fmt.Errorf("%d checks failed", failures)
+				return fmt.Errorf("%d checks failed; each FAIL line above names the fix", failures)
 			}
 			return nil
 		},
@@ -315,10 +327,7 @@ func newConfigCmd() *cobra.Command {
 			Short: "Write a default config file to ~/.omniharness.toml",
 			Args:  cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, args []string) error {
-				path := rootOpts.ConfigPath
-				if path == "" {
-					path = config.DefaultPath()
-				}
+				path := configPath()
 				if err := config.WriteDefault(path); err != nil {
 					return err
 				}

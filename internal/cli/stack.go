@@ -105,10 +105,7 @@ func newStackCmd() *cobra.Command {
 			Args:  cobra.ExactArgs(1),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				id := args[0]
-				path := rootOpts.ConfigPath
-				if path == "" {
-					path = config.DefaultPath()
-				}
+				path := configPath()
 				cfg, err := config.Load(path)
 				if err != nil {
 					return err

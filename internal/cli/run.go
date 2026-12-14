@@ -74,7 +74,7 @@ execution through OmniRoute. The prompt may be given as an argument, with
 				title := truncate(p, 60)
 				ss, err := rt.NewSession(cwd, title)
 				if err != nil {
-					return fmt.Errorf("create session: %w", err)
+					return fmt.Errorf("create session: %w — check the data directory with `omniharness doctor`", err)
 				}
 				sessionID = ss.ID
 			}

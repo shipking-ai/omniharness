@@ -40,14 +40,14 @@ artifacts are reused; agents continue from the stored transcript.`,
 
 			ss, err := rt.Store.GetSession(args[0])
 			if err != nil {
-				return fmt.Errorf("session %q not found: %w", args[0], err)
+				return fmt.Errorf("session %q not found: %w — run `omniharness sessions` to list them", args[0], err)
 			}
 			tasks, err := rt.Store.TasksBySession(ss.ID)
 			if err != nil {
 				return err
 			}
 			if len(tasks) == 0 {
-				return fmt.Errorf("session %q has no tasks to resume", ss.ID)
+				return fmt.Errorf("session %q has no tasks to resume — start one with `omniharness run --session %s \"<prompt>\"`", ss.ID, ss.ID)
 			}
 			tsk := tasks[0]
 			if taskID != "" {
