@@ -452,6 +452,9 @@ function buildBlocks() {
       return;
     }
     open = null;
+    // The card below says all of this, in order, with the answers. A row that
+    // repeats it is a second status area for the same question.
+    if (type === 'approval.requested') return;
     out.push({ kind: 'event', key: `e${index}`, type, text: summarise(e), time: clockOf(e), tone: toneOf(type) });
   });
   return out;
@@ -684,7 +687,7 @@ function approvalEl(a) {
   once.onclick = () => answer(a.id, 'once');
   const session = document.createElement('button');
   session.type = 'button';
-  session.className = 'session';
+  session.className = 'session-grant';
   session.textContent = 'approve for this session';
   session.onclick = () => answer(a.id, 'session');
   // Deny sits first so approve is never the button under the cursor by
@@ -696,9 +699,16 @@ function approvalEl(a) {
 
 function renderApprovals() {
   const box = $('approvals');
+  const had = box.childElementCount;
   box.textContent = '';
   for (const a of state.approvals) box.append(approvalEl(a));
   renderStatus();
+  // A new question is the reason the run stopped: bring it into view, but do
+  // not pull the page out from under someone reading further back.
+  if (box.childElementCount > had && state.follow) {
+    const scroll = $('scroll');
+    scroll.scrollTop = scroll.scrollHeight;
+  }
 }
 
 async function answer(id, decision) {
