@@ -76,8 +76,13 @@ cd npm && npm run dev         # the npm terminal UI
 - `go vet ./...` — pass
 - `go test ./...` — 28 packages pass
 - `scripts/check-versions.sh` — pass
-- `npm run typecheck` — pass
-- `npm test` — pass, three runs in a row: 328 passed / 0 failed each
+- `npm run typecheck` — pass, both configs
+- `npm test` — 328 tests. Three runs in a row passed 328 / 0. Later runs on
+  the same machine failed 1 to 8 tests each, while a video transcode kept the
+  CPU busy: child processes that did not start (`0xC0000142`), a stub server
+  that reset a connection mid-test, and frames that arrived after the time a
+  test allows. Green three times in a row is not yet re-confirmed after the
+  last two test-only commits.
 
 ## Not verified
 
@@ -87,3 +92,9 @@ cd npm && npm run dev         # the npm terminal UI
 - The desktop window was never opened on this machine.
 - `doctor --fix` writing a combo was tested against a dead endpoint; the live
   catalog branch was not exercised.
+- Two tests still use a wall-clock wait and fail on a slow machine, though not
+  on an idle one. `tui.test.ts` waits 450ms for a 300ms key-detection timeout.
+  `swarm-integration.test.ts` gives three worker lanes a fixed time to finish.
+  Both need a wait for the condition, as the other timing tests in this branch
+  now do.
+- Node here is v26.8.2. CI pins Node 24.
