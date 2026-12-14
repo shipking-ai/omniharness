@@ -82,8 +82,11 @@ cd npm && npm run dev         # the npm terminal UI
   (`HandBrake`) using about seven cores, gave 320 / 8, 320 / 8 and 316 / 12.
   Every failure there is a load failure, not a product failure: child
   processes that did not start (`0xC0000142`), a burst stretched past its
-  debounce window, and a swarm that stalled after its first tool call. Green
-  three times in a row is not yet recorded after the last four test-only
+  debounce window, and a swarm that stalled after its first tool call. One
+  more run after the two debounce tests moved to mock timers gave 319 / 9,
+  again with `HandBrake` running; that run had four `fetch failed` (a stub
+  server that reset the connection) and the same child-process failures. Green
+  three times in a row is not yet recorded after the last five test-only
   commits.
 
 ## Not verified
@@ -97,8 +100,5 @@ cd npm && npm run dev         # the npm terminal UI
 - The suite could not be run clean on this machine: a video transcode kept
   the CPU busy, and the last three runs failed 8 to 12 tests each. All of them
   were timing or process-start failures. They need a rerun on an idle machine.
-- `debounce.test.ts` and `resizeDebounce.test.ts` still send their burst 5ms
-  apart inside a 20–30ms window. Both failed in the loaded runs above. They
-  need the same treatment as `resize-storm.test.ts`: send the burst in one
-  turn and count deliveries.
+
 - Node here is v26.8.2. CI pins Node 24.
