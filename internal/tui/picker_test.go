@@ -251,3 +251,19 @@ func TestPickerComboDescriptionStopsAtThreeModels(t *testing.T) {
 		t.Fatalf("combo description lists every model: %q", desc)
 	}
 }
+
+// The footer shows the gateway's headroom line when it reported one, and
+// nothing when it did not: an absent line says "not reported".
+func TestFooterShowsTheQuotaLine(t *testing.T) {
+	m, _ := newTestModel(t)
+	m.width, m.height = 120, 30
+	if strings.Contains(m.renderFooter(), "quota") {
+		t.Fatalf("the footer invented a quota:\n%s", m.renderFooter())
+	}
+
+	m2, _ := update(t, m, usageMsg{Line: "quota chat 0/200 · ai_credits unlimited"})
+	footer := m2.renderFooter()
+	if !strings.Contains(footer, "quota chat 0/200") || !strings.Contains(footer, "ai_credits unlimited") {
+		t.Fatalf("the footer does not show the quota line:\n%s", footer)
+	}
+}

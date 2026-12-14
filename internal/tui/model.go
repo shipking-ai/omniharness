@@ -87,6 +87,10 @@ type modelStat struct {
 	Reason    string
 }
 
+// usageMsg carries the gateway headroom line, or nothing when it reported
+// no quota.
+type usageMsg struct{ Line string }
+
 // combosMsg carries the fetched account combos and catalog. The two errors
 // are kept apart: one group can be missing while the other answers, and the
 // picker must not offer a group the gateway did not give.
@@ -214,6 +218,9 @@ type Model struct {
 	lastProvider string
 	lastStrategy string
 	lastAttempts int
+
+	// quotaLine is the gateway headroom line, when it reported one.
+	quotaLine string
 
 	// Control.
 	running      bool
@@ -440,7 +447,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.bootDone = true
 		m.overlay = OverlayNone
 		m.inputFocused = true
-		return m, m.input.Focus()
+		return m, tea.Batch(m.input.Focus(), m.loadQuota())
+
+	case usageMsg:
+		m.quotaLine = msg.Line
+		return m, nil
 
 	case tickMsg:
 		m.frame++
@@ -665,6 +676,23 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	return m, nil
+}
+
+// loadQuota reads the gateway quota once, for the footer. A gateway that
+// reports none leaves the footer without the line: nothing is invented.
+func (m *Model) loadQuota() tea.Cmd {
+	rt := m.rt
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		providers, err := rt.Gateway.ListProviders(ctx)
+		if err != nil || len(providers) == 0 {
+			return usageMsg{}
+		}
+		rows := gateway.ScanUsage(ctx, rt.Gateway, providers, 2*time.Second, 16)
+		limits, _ := rt.Gateway.KeyLimits(ctx)
+		return usageMsg{Line: gateway.HeadroomAcross(rows, limits)}
+	}
 }
 
 func (m *Model) loadAccountCombos() tea.Cmd {

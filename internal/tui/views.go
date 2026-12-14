@@ -256,12 +256,19 @@ func (m *Model) renderFooter() string {
 		input = m.styles.accent.Render("> ") + m.input.View()
 	}
 
-	status := m.styles.muted.Render(m.statusLine())
+	// The status column is half the width: the route and the quota line are
+	// both facts the user is meant to read, and a quarter of the width cut the
+	// quota off entirely.
+	statusW := m.width / 2
+	if statusW < 20 {
+		statusW = 20
+	}
+	status := m.styles.muted.Render(truncate(m.statusLine(), statusW))
 	shortcuts := m.styles.footer.Render("Ctrl+O model  Ctrl+A sessions  Ctrl+K key  ? help")
 
 	return lipgloss.JoinHorizontal(lipgloss.Left,
 		input,
-		lipgloss.NewStyle().Width(m.width/4).Align(lipgloss.Center).Render(status),
+		lipgloss.NewStyle().Width(statusW).Render(status),
 		lipgloss.NewStyle().Width(m.width).Align(lipgloss.Right).Render(shortcuts),
 	)
 }
@@ -277,10 +284,14 @@ func (m *Model) statusLine() string {
 	if m.lastProvider != "" {
 		route += " via " + m.lastProvider
 	}
+	line := route
 	if m.metrics.CostUSD > 0 {
-		return fmt.Sprintf("$%.3f  %s", m.metrics.CostUSD, route)
+		line = fmt.Sprintf("$%.3f  %s", m.metrics.CostUSD, route)
 	}
-	return route
+	if m.quotaLine != "" {
+		line += "  ·  " + m.quotaLine
+	}
+	return truncate(line, m.width)
 }
 
 // renderBoot shows the boot sequence: a plain wordmark and the checks as they

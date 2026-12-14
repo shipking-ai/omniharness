@@ -120,6 +120,7 @@ execution through OmniRoute. The prompt may be given as an argument, with
 				return printTaskJSON(tsk)
 			}
 			printTaskResult(tsk)
+			sum.quota = quotaNote(cmd.Context(), rt)
 			sum.print(os.Stdout, sessionID)
 			return nil
 		},

@@ -211,6 +211,35 @@ spends money.`,
 			}
 			check("omniroute auth", authOK, authDetail)
 
+			// The usage endpoint is per connection, so it is checked on the first
+			// connection the gateway lists. It reads a counter; it never calls a
+			// model, so doctor still spends nothing.
+			// Not gated on authOK: /api/usage is a different route, and a catalog
+			// that is rebuilding (503) says nothing about it.
+			if diag.State != gateway.AuthUnreachable {
+				conns, cerr := rt.Gateway.ListProviders(ctx)
+				switch {
+				case cerr != nil:
+					warn("usage endpoint", false, "", fmt.Sprintf("could not list connections (%s) — check the key with `omniharness doctor --fix`", shortReason(cerr)))
+				case len(conns) == 0:
+					warn("usage endpoint", false, "", "no connections to read — add one in OmniRoute, then re-run `omniharness doctor`")
+				default:
+					u, uerr := rt.Gateway.Usage(ctx, conns[0].ID)
+					switch {
+					case uerr != nil:
+						warn("usage endpoint", false, "", fmt.Sprintf("%s refused (%s) — this gateway may not offer /api/usage; `omniharness usage` will print nothing", conns[0].Name, shortReason(uerr)))
+					case u == nil:
+						warn("usage endpoint", false, "", fmt.Sprintf("%s has no usage route — this gateway does not offer /api/usage", conns[0].Name))
+					default:
+						detail := u.Headroom()
+						if detail == "" {
+							detail = "no quota reported"
+						}
+						check("usage endpoint", true, fmt.Sprintf("%d connections, %s: %s", len(conns), conns[0].Name, detail))
+					}
+				}
+			}
+
 			// OmniRoute's own live routing-quality snapshot — not a table this
 			// codebase maintains, the gateway's actual confidence-adjusted read
 			// on the providers it has been routing through. A quiet skip on an

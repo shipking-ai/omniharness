@@ -56,6 +56,10 @@ type FakeOmniRoute struct {
 	// UpgradeRequired, when set, makes /v1/models answer 426 "Use WebSocket."
 	// exactly like OmniRoute's WebSocket-only listener.
 	UpgradeRequired bool
+	// UsageJSON, when set, is served for GET /api/usage/<connectionId>.
+	UsageJSON string
+	// KeysJSON, when set, is served for GET /api/keys.
+	KeysJSON string
 	// CatalogIDs, when set, is returned by /v1/models instead of the default
 	// single fake/m1 entry.
 	CatalogIDs []string
@@ -109,6 +113,29 @@ func NewFakeOmniRoute(t *testing.T, steps ...FakeStep) *FakeOmniRoute {
 			data = append(data, map[string]any{"id": id, "object": "model"})
 		}
 		json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": data})
+	})
+	mux.HandleFunc("/api/usage/", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		body := f.UsageJSON
+		f.mu.Unlock()
+		if body == "" {
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"error":{"message":"Unknown API route: /api/usage"}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, body)
+	})
+	mux.HandleFunc("/api/keys", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		body := f.KeysJSON
+		f.mu.Unlock()
+		if body == "" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, body)
 	})
 	mux.HandleFunc("/v1/explain/routing", func(w http.ResponseWriter, r *http.Request) {
 		// Every other optional field on this fake is read live, at request

@@ -26,6 +26,9 @@ type runSummary struct {
 	routeStrategy string
 	routeAttempts int
 
+	// quota is the one short headroom line, when the gateway reported one.
+	quota string
+
 	files []string
 	seen  map[string]bool
 
@@ -131,6 +134,10 @@ func (s *runSummary) print(w io.Writer, sessionID string) {
 			line += fmt.Sprintf(" · fallback ×%d", s.routeAttempts)
 		}
 		fmt.Fprintf(w, "%-8s %s\n", "route", line)
+	}
+
+	if s.quota != "" {
+		fmt.Fprintf(w, "%-8s %s\n", "quota", s.quota)
 	}
 
 	if s.priced {

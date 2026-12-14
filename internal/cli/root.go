@@ -83,6 +83,7 @@ records.`,
 		newLogCmd(),
 		newUpdateCmd(),
 		newStackCmd(),
+		newUsageCmd(),
 	)
 	return root
 }
