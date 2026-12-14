@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -34,8 +35,21 @@ type pickerEntry struct {
 	Current bool
 }
 
-// pickerEntries builds the whole list from the three sources.
+const (
+	// A live gateway catalog here lists ten thousand models. Showing all of
+	// them does not make a pick easier — the list is searched by typing. Before
+	// anything is typed the group shows a few and says how many more there are.
+	pickerCatalogIdle = 8
+	pickerCatalogMax  = 60
+)
+
+// pickerEntries builds the whole list from the three sources, filtered by what
+// is typed, and capped so the catalog group stays readable.
 func (m *Model) pickerEntries() []pickerEntry {
+	filter := strings.ToLower(strings.TrimSpace(m.pickerFilter))
+	match := func(e pickerEntry) bool {
+		return filter == "" || strings.Contains(strings.ToLower(e.ID+" "+e.Label+" "+e.Desc), filter)
+	}
 	seen := make(map[string]bool, 32)
 	out := make([]pickerEntry, 0, 32)
 	add := func(id, label, desc, group string) {
@@ -49,44 +63,67 @@ func (m *Model) pickerEntries() []pickerEntry {
 		})
 	}
 	for _, o := range combo.Presets() {
-		add(o.ID, combo.Label(o.ID), o.Description, pickerGroupPresets)
+		e := pickerEntry{ID: o.ID, Label: combo.Label(o.ID), Desc: o.Description, Group: pickerGroupPresets}
+		if match(e) {
+			add(o.ID, e.Label, e.Desc, pickerGroupPresets)
+		}
 	}
 	if !m.combosErr {
 		for _, c := range m.accountCombos {
-			desc := c.Strategy
-			if len(c.Models) > 0 {
-				if desc != "" {
-					desc += " · "
-				}
-				desc += strings.Join(c.Models, " · ")
+			e := pickerEntry{ID: c.Name, Label: c.Name, Desc: comboDesc(c), Group: pickerGroupCombos}
+			if match(e) {
+				add(e.ID, e.Label, e.Desc, pickerGroupCombos)
 			}
-			add(c.Name, c.Name, desc, pickerGroupCombos)
 		}
 	}
+	m.catalogMatches, m.catalogShown = 0, 0
 	if !m.catalogErr {
+		limit := pickerCatalogMax
+		if filter == "" {
+			limit = pickerCatalogIdle
+		}
 		for _, o := range combo.Models(m.catalog) {
-			add(o.ID, o.ID, o.Description, pickerGroupCatalog)
+			e := pickerEntry{ID: o.ID, Label: o.ID, Desc: o.Description, Group: pickerGroupCatalog}
+			if !match(e) {
+				continue
+			}
+			m.catalogMatches++
+			if m.catalogShown < limit {
+				add(o.ID, e.Label, e.Desc, pickerGroupCatalog)
+				m.catalogShown++
+			}
 		}
 	}
 	return out
 }
 
-// filteredEntries returns what the typed filter left, in group order. The
-// filter is a case-insensitive substring of the id, the plain name or the
-// description, so "kimi" and "auto/kimi" find the same entry.
+// comboDesc is an account combo's one-line description. A real combo here
+// lists 1392 models; printing all of them makes a line the panel can never
+// show, so the first few stand for the rest.
+func comboDesc(c accountCombo) string {
+	desc := c.Strategy
+	if len(c.Models) == 0 {
+		return desc
+	}
+	shown := c.Models
+	if len(shown) > 3 {
+		shown = shown[:3]
+	}
+	models := strings.Join(shown, " · ")
+	if extra := len(c.Models) - len(shown); extra > 0 {
+		models += fmt.Sprintf(" +%d more", extra)
+	}
+	if desc != "" {
+		desc += " · "
+	}
+	return desc + models
+}
+
+// filteredEntries is the list after the typed filter. The filter is a
+// case-insensitive substring of the id, the plain name or the description, so
+// "kimi" and "auto/kimi" find the same entry. pickerEntries applies it.
 func (m *Model) filteredEntries() []pickerEntry {
-	all := m.pickerEntries()
-	filter := strings.ToLower(strings.TrimSpace(m.pickerFilter))
-	if filter == "" {
-		return all
-	}
-	out := make([]pickerEntry, 0, len(all))
-	for _, e := range all {
-		if strings.Contains(strings.ToLower(e.ID+" "+e.Label+" "+e.Desc), filter) {
-			out = append(out, e)
-		}
-	}
-	return out
+	return m.pickerEntries()
 }
 
 // openPicker opens the picker on the entry in use, so Enter without a
@@ -192,6 +229,9 @@ func (m *Model) renderModelPicker() string {
 		if entries[i].Group != group {
 			group = entries[i].Group
 			rows = append(rows, row{heading: group})
+			if group == pickerGroupCatalog && m.catalogMatches > m.catalogShown {
+				rows = append(rows, row{heading: fmt.Sprintf("  … %d more — type to search", m.catalogMatches-m.catalogShown)})
+			}
 		}
 		rows = append(rows, row{entry: &entries[i], sel: i == m.pickerSel})
 	}

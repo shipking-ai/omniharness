@@ -195,9 +195,11 @@ type Model struct {
 	pickerFilter string
 	// catalog is what /v1/models listed. combosErr and catalogErr mean the
 	// gateway did not answer for that group, so it contributes no entries.
-	catalog    []string
-	combosErr  bool
-	catalogErr bool
+	catalog        []string
+	combosErr      bool
+	catalogErr     bool
+	catalogMatches int
+	catalogShown   int
 
 	// Connected providers and user's combos.
 	providers     []providerInfo

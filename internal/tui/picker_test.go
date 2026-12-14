@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -202,5 +203,51 @@ func TestPickerScrollsToTheSelectedRow(t *testing.T) {
 	frame := m.renderModelPicker()
 	if !strings.Contains(frame, last.Label) {
 		t.Fatalf("the selected last entry %q is off screen:\n%s", last.Label, frame)
+	}
+}
+
+// The live catalog here lists 10,550 models. The group shows a few and says
+// how many more there are; a filter still reaches all of them.
+func TestPickerCapsTheCatalogUntilFiltered(t *testing.T) {
+	m := pickerModel(t)
+	m.catalog = m.catalog[:0]
+	for i := 0; i < 200; i++ {
+		m.catalog = append(m.catalog, fmt.Sprintf("nw/model-%03d", i))
+	}
+
+	frame := m.renderModelPicker()
+	if !strings.Contains(frame, "more — type to search") {
+		t.Fatalf("the capped catalog does not say how many are left:\n%s", frame)
+	}
+	if n := len(m.filteredEntries()); n > len(combo.Presets())+2+pickerCatalogIdle {
+		t.Fatalf("%d entries with nothing typed, want at most presets + combos + %d", n, pickerCatalogIdle)
+	}
+
+	m = typeFilter(t, m, "model-199")
+	entries := m.filteredEntries()
+	if len(entries) != 1 || entries[0].ID != "nw/model-199" {
+		t.Fatalf("filter `model-199` = %v, want the last catalog model", entries)
+	}
+}
+
+// A real account combo lists 1392 models. The picker shows a few and counts
+// the rest instead of one line no panel can show.
+func TestPickerComboDescriptionStopsAtThreeModels(t *testing.T) {
+	m := pickerModel(t)
+	m.accountCombos = []accountCombo{{
+		Name: "free-stack", Strategy: "auto",
+		Models: []string{"if/kimi-k2-thinking", "if/qwen3-coder-plus", "if/deepseek-v3.2", "nvidia/llama-3.3-70b-instruct", "xao/grok-4.5"},
+	}}
+	var desc string
+	for _, e := range m.filteredEntries() {
+		if e.ID == "free-stack" {
+			desc = e.Desc
+		}
+	}
+	if !strings.Contains(desc, "+2 more") {
+		t.Fatalf("combo description = %q, want the count of the rest", desc)
+	}
+	if strings.Contains(desc, "xao/grok-4.5") {
+		t.Fatalf("combo description lists every model: %q", desc)
 	}
 }

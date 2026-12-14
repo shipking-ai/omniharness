@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"omniharness/internal/model"
 	"os"
 	"path/filepath"
 	"strings"
@@ -142,5 +143,32 @@ func TestStackSetWritesTheSameFileAsTheSharedWriter(t *testing.T) {
 	}
 	if string(got) != string(wantBytes) {
 		t.Fatalf("stack set and the shared writer disagree:\n--- stack set\n%s\n--- shared\n%s", got, wantBytes)
+	}
+}
+
+// A capability entry beats the default. `--model auto/cheap` still asked for
+// auto/best-coding, because the profile wanted "coding" and the capability map
+// answered first — so one model for one run means the map goes too.
+func TestModelFlagBeatsTheCapabilityMap(t *testing.T) {
+	fake := testutil.NewFakeOmniRoute(t, testutil.FakeStep{Content: "ok"})
+	fake.CatalogIDs = []string{"auto/best-coding", "auto/cheap", "fake/m1"}
+	cfg := config.Default()
+	cfg.OmniRoute.Endpoint = fake.URL()
+	cfg.Models.Capabilities = map[string]string{"coding": "auto/best-coding", "fast": "auto/best-fast"}
+
+	got, err := applyModelOverride(context.Background(), cfg, "auto/cheap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Models.Capabilities) != 0 {
+		t.Fatalf("the capability map survived the override: %v", got.Models.Capabilities)
+	}
+	sel := model.NewSelector(got.Models.Default, got.Models.Capabilities)
+	ref, err := sel.Resolve(model.Intent{Capabilities: []string{"coding"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ref != "auto/cheap" {
+		t.Fatalf("run model = %q, want auto/cheap", ref)
 	}
 }

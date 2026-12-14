@@ -46,5 +46,10 @@ func applyModelOverride(ctx context.Context, cfg config.Config, id string) (conf
 		}
 	}
 	cfg.Models.Default = id
+	// A capability entry beats the default, so the profile that asks for
+	// "coding" kept sending the run to the configured coding model: with
+	// `--model auto/cheap` the agent still asked auto/best-coding. One model
+	// for one run means every profile uses it.
+	cfg.Models.Capabilities = nil
 	return cfg, nil
 }
