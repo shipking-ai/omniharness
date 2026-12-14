@@ -78,13 +78,16 @@ func runServer(parent context.Context, port int) error {
 			// stderr and reads the server's stdin, neither of which belongs to the
 			// client that asked. Questions go to the event stream instead, and
 			// answers come back over /v1/approvals.
-			approvals := newApprovalBroker(rt.Bus, defaultApprovalTimeout)
+			cfg, _ := loadConfig()
+			// The workspace root is handed to the broker for one read-only
+			// reason: an approval question about an edit can then carry the
+			// file's current content, so the browser can show the change.
+			approvals := newApprovalBroker(rt.Bus, defaultApprovalTimeout).withWorkspace(cfg.Policy.WorkspaceRoot)
 			if rootOpts.Yes {
 				installApprover(rt, true)
 			} else {
 				rt.SetApprover(approvals)
 			}
-			cfg, _ := loadConfig()
 			loadMCPServersFromConfig(parent, rt, cfg)
 
 			mux := http.NewServeMux()
