@@ -28,6 +28,12 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
+      # One version, three places. internal/version.Version is the truth; the
+      # npm package files and any doc that quotes a version are written from
+      # it. Without this step a release can ship Go binaries at one version and
+      # an npm package at another, and both look correct on their own.
+      - name: versions agree
+        run: bash scripts/check-versions.sh
       - name: Set up Go
         uses: actions/setup-go@v6
         with:
