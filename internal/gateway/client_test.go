@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -250,5 +251,68 @@ func TestSplitModel(t *testing.T) {
 	p, m := SplitModel("cursor/claude-x")
 	if p != "cursor" || m != "claude-x" {
 		t.Fatalf("%q %q", p, m)
+	}
+}
+
+// OmniRoute reports who answered and what it charged in response headers. The
+// client dropped all of them, so a run could not name its provider and the CLI
+// substituted a price-table estimate for the real charge.
+func TestChatKeepsOmniRouteTelemetry(t *testing.T) {
+	_, c := fakeOmniRoute(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-OmniRoute-Decision", "strategy=auto; provider=in-ai; latency_ms=812")
+		w.Header().Set("X-OmniRoute-Model", "gpt-6.1-sol-thinking")
+		w.Header().Set("X-OmniRoute-Provider", "in-ai")
+		w.Header().Set("X-OmniRoute-Response-Cost", "0.00042")
+		w.Header().Set("X-OmniRoute-Fallback-Attempts", "1")
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{
+				"index":         0,
+				"message":       map[string]any{"role": "assistant", "content": "ok"},
+				"finish_reason": "stop",
+			}},
+			"usage": map[string]any{"prompt_tokens": 1982, "completion_tokens": 0, "total_tokens": 1982},
+		})
+	})
+	resp, err := c.Chat(context.Background(), ChatRequest{
+		Model:    "auto/best-coding",
+		Messages: []Message{{Role: "user", Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Provider != "in-ai" {
+		t.Errorf("provider = %q, want the one the gateway named", resp.Provider)
+	}
+	if resp.Model != "gpt-6.1-sol-thinking" {
+		t.Errorf("answered model = %q, want the one in X-OmniRoute-Model", resp.Model)
+	}
+	if resp.Strategy != "auto" {
+		t.Errorf("strategy = %q", resp.Strategy)
+	}
+	if !resp.CostKnown {
+		t.Error("the response cost header was not read")
+	}
+	if math.Abs(resp.CostUSD-0.00042) > 1e-9 {
+		t.Errorf("cost = %v, want the gateway's 0.00042", resp.CostUSD)
+	}
+	if resp.Attempts != 1 {
+		t.Errorf("attempts = %d", resp.Attempts)
+	}
+}
+
+func TestParseDecisionHeader(t *testing.T) {
+	strategy, provider, latency := parseDecisionHeader("strategy=auto; provider=in-ai; latency_ms=2745")
+	if strategy != "auto" || provider != "in-ai" || latency != 2745 {
+		t.Fatalf("parsed %q %q %d", strategy, provider, latency)
+	}
+	// Absent or malformed fields are absent, not zero-valued claims.
+	strategy, provider, latency = parseDecisionHeader("")
+	if strategy != "" || provider != "" || latency != 0 {
+		t.Fatalf("empty header parsed as %q %q %d", strategy, provider, latency)
+	}
+	strategy, provider, _ = parseDecisionHeader("provider = openai ; latency_ms = oops")
+	if strategy != "" || provider != "openai" {
+		t.Fatalf("parsed %q %q", strategy, provider)
 	}
 }

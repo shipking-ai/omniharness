@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -100,7 +101,13 @@ type ChatRequest struct {
 	Stream      bool       `json:"stream"`
 }
 
-// ChatResponse is an OpenAI-style chat completion response.
+// ChatResponse is an OpenAI-style chat completion response, plus what the
+// gateway says about the route it took.
+//
+// OmniRoute reports the route and the charge in response headers
+// (docs/reference/API_REFERENCE.md in its repository). Dropping them left a
+// run unable to name the provider that answered, and let the caller put a
+// price-table estimate where the real charge belonged.
 type ChatResponse struct {
 	Choices []struct {
 		Index        int     `json:"index"`
@@ -116,6 +123,24 @@ type ChatResponse struct {
 		Message string `json:"message"`
 		Type    string `json:"type"`
 	} `json:"error,omitempty"`
+
+	// Provider is the route that answered, from X-OmniRoute-Provider, or the
+	// provider part of X-OmniRoute-Decision when that header is the only one.
+	Provider string
+	// Model is the upstream model that produced the reply, from
+	// X-OmniRoute-Model. The requested id may be a combo that ran elsewhere.
+	Model string
+	// Strategy is the routing strategy the gateway applied, from
+	// X-OmniRoute-Decision (`strategy=auto`).
+	Strategy string
+	// CostUSD is the price the gateway charged for this completion, and
+	// CostKnown says whether it reported one at all. A free reply reports
+	// zero, which is not the same as nobody pricing it.
+	CostUSD   float64
+	CostKnown bool
+	// Attempts is how many upstream attempts the gateway needed, from
+	// X-OmniRoute-Fallback-Attempts.
+	Attempts int
 }
 
 // Client talks to an OmniRoute server.
@@ -198,7 +223,71 @@ func (c *Client) Chat(ctx context.Context, req ChatRequest) (*ChatResponse, erro
 	if out.Error != nil {
 		return nil, c.errf(KindServer, resp.StatusCode, "%s", out.Error.Message)
 	}
+	readRouteHeaders(resp.Header, &out)
 	return &out, nil
+}
+
+// readRouteHeaders copies OmniRoute's route and cost headers onto the response.
+// Every field is optional: a gateway that sends none of them leaves the caller
+// with an unattributed reply rather than a zero that reads as measured.
+func readRouteHeaders(h http.Header, out *ChatResponse) {
+	out.Provider = strings.TrimSpace(h.Get("X-OmniRoute-Provider"))
+	strategy, decisionProvider, _ := parseDecisionHeader(h.Get("X-OmniRoute-Decision"))
+	if out.Provider == "" {
+		out.Provider = decisionProvider
+	}
+	out.Strategy = strategy
+	out.Model = strings.TrimSpace(h.Get("X-OmniRoute-Model"))
+	if v, ok := headerNumber(h, "X-OmniRoute-Response-Cost"); ok {
+		out.CostUSD = v
+		out.CostKnown = true
+	}
+	if v, ok := headerNumber(h, "X-OmniRoute-Fallback-Attempts"); ok {
+		out.Attempts = int(v)
+	}
+}
+
+// parseDecisionHeader reads the composite header the gateway sends:
+// `strategy=auto; provider=in-ai; latency_ms=2745`. Unknown keys are ignored;
+// a malformed number is absent rather than zero.
+func parseDecisionHeader(value string) (strategy, provider string, latencyMs int64) {
+	for _, part := range strings.Split(value, ";") {
+		eq := strings.IndexByte(part, '=')
+		if eq < 0 {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(part[:eq]))
+		raw := strings.TrimSpace(part[eq+1:])
+		if raw == "" {
+			continue
+		}
+		switch key {
+		case "strategy":
+			strategy = raw
+		case "provider":
+			provider = raw
+		case "latency_ms":
+			if n, err := strconv.ParseInt(raw, 10, 64); err == nil {
+				latencyMs = n
+			}
+		}
+	}
+	return strategy, provider, latencyMs
+}
+
+// headerNumber reads one non-negative numeric header, and says whether it was
+// there. An unparsable or negative value is absent: a cost of -1 is not a
+// measurement.
+func headerNumber(h http.Header, name string) (float64, bool) {
+	raw := strings.TrimSpace(h.Get(name))
+	if raw == "" {
+		return 0, false
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil || v < 0 {
+		return 0, false
+	}
+	return v, true
 }
 
 // Ping verifies the OmniRoute server is reachable. It probes a few well-known

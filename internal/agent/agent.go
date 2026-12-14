@@ -636,20 +636,33 @@ func (a *Agent) callModel(ctx context.Context, toolSpecs []gateway.ToolSpec, rol
 	}
 
 	usage := resp.Usage
-	cost := model.EstimateCost(modelRef, usage.PromptTokens, usage.CompletionTokens)
+	// The budget keeps the conservative price-table estimate: a route that does
+	// not price its calls still has to be capped, and the estimate is what it
+	// charged against before the gateway reported anything.
+	if a.deps.Budget != nil {
+		a.deps.Budget.AddTokens(usage.PromptTokens+usage.CompletionTokens,
+			model.EstimateCost(modelRef, usage.PromptTokens, usage.CompletionTokens))
+	}
+	// What is *reported*, though, is the charge the gateway measured. An
+	// estimate printed as the cost of a run is a number nobody measured, and a
+	// paid route reading "$0.0004" because a price table guessed is worse than
+	// reading nothing.
+	cost := 0.0
+	if resp.CostKnown {
+		cost = resp.CostUSD
+	}
 	a.mu.Lock()
 	a.TokensIn += usage.PromptTokens
 	a.TokensOut += usage.CompletionTokens
 	a.CostUSD += cost
 	a.Latency += latency
 	a.mu.Unlock()
-	if a.deps.Budget != nil {
-		a.deps.Budget.AddTokens(usage.PromptTokens+usage.CompletionTokens, cost)
-	}
 	a.publish(&event.ModelRespondedData{
 		// modelRef, not a.Model: a routed vision turn runs on a different
 		// model, and the reply must be attributed to the one that produced it.
-		Model: modelRef, TaskID: a.TaskID, AgentID: a.ID,
+		// Provider is the route the gateway named, which the requested id (a
+		// combo) cannot tell you.
+		Model: modelRef, Provider: resp.Provider, TaskID: a.TaskID, AgentID: a.ID,
 		TokensIn: usage.PromptTokens, TokensOut: usage.CompletionTokens, CostUSD: cost, Latency: latency,
 	})
 	_ = a.recordModelCall(req, resp, latency, nil)
@@ -672,10 +685,20 @@ func (a *Agent) recordModelCall(req gateway.ChatRequest, resp *gateway.ChatRespo
 	// one turn. Recording a.Model credited that work to the wrong model and
 	// put its cost on the wrong row.
 	provider, _ := gateway.SplitModel(req.Model)
+	cost := model.EstimateCost(a.Model, in, out)
+	if resp != nil && resp.Provider != "" {
+		// The gateway named the route; SplitModel only knows the requested id,
+		// and a combo's id is `auto/...`, which is not a provider.
+		provider = resp.Provider
+	}
+	if resp != nil && resp.CostKnown {
+		// The charge the gateway measured outranks the local price table.
+		cost = resp.CostUSD
+	}
 	return a.deps.Store.RecordModelCall(&session.ModelCall{
 		SessionID: a.SessionID, TaskID: a.TaskID, AgentID: a.ID,
 		Provider: provider, Model: req.Model, TokensIn: in, TokensOut: out,
-		CostUSD: model.EstimateCost(a.Model, in, out), LatencyMS: latency.Milliseconds(),
+		CostUSD: cost, LatencyMS: latency.Milliseconds(),
 		Status: status, Error: errMsg,
 	})
 }
