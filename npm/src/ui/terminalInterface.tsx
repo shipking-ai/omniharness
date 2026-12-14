@@ -1045,7 +1045,7 @@ export function TerminalInterface({ engine }: Props): React.ReactElement {
       ? PALETTE.success
       : stateWord === 'waiting for approval'
         ? PALETTE.warn
-        : stateWord === 'ready'
+        : stateWord === 'ready' || stateWord === 'cancelled'
           ? PALETTE.muted
           : modeAccent;
   const elapsedMs = busy && runStartedAt.current !== null ? Math.max(0, now - runStartedAt.current) : 0;
