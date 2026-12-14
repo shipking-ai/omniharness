@@ -263,6 +263,7 @@ func (c *Client) ChatStream(ctx context.Context, req ChatRequest, onText func(st
 	if c.apiKey != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
 	}
+	started := time.Now()
 	resp, err := c.http.Do(httpReq)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
@@ -273,7 +274,14 @@ func (c *Client) ChatStream(ctx context.Context, req ChatRequest, onText func(st
 
 	if resp.StatusCode == http.StatusOK && isEventStream(resp.Header) {
 		defer resp.Body.Close()
-		return c.readStream(resp, onText)
+		out, err := c.readStream(resp, onText)
+		if err != nil {
+			return nil, err
+		}
+		// A streamed reply carries no route headers, so the route comes from
+		// the gateway's own routing log. See fillRouteFromLog.
+		c.fillRouteFromLog(ctx, out, started)
+		return out, nil
 	}
 
 	// Not a stream. A 200 here is a server that ignored stream:true and sent
@@ -346,6 +354,9 @@ func (c *Client) readStream(resp *http.Response, onText func(string)) (*ChatResp
 			break
 		}
 		var chunk struct {
+			// Model is the provider model that answered, not the combo that was
+			// asked for: "auto/best-free" comes back as "agnes-3.0-flash".
+			Model   string `json:"model"`
 			Choices []struct {
 				Index        int    `json:"index"`
 				FinishReason string `json:"finish_reason"`
@@ -373,6 +384,11 @@ func (c *Client) readStream(resp *http.Response, onText func(string)) (*ChatResp
 		}
 		if chunk.Usage != nil {
 			out.Usage = *chunk.Usage
+		}
+		// Keep-alive frames name themselves "keepalive"; they are not the
+		// model that answered.
+		if chunk.Model != "" && chunk.Model != "keepalive" {
+			out.Model = chunk.Model
 		}
 		for _, ch := range chunk.Choices {
 			if ch.Delta.Content != "" {
@@ -425,6 +441,56 @@ func (c *Client) readStream(resp *http.Response, onText func(string)) (*ChatResp
 	}
 	out.Choices = []Choice{{Index: 0, Message: msg, FinishReason: finish}}
 	return &out, nil
+}
+
+// fillRouteFromLog completes a streamed reply from the gateway's routing log.
+//
+// A streamed response sends no X-OmniRoute-* headers (a non-streamed one does),
+// so the provider, strategy, cost and retry count are read from
+// GET /v1/explain/routing, which records the call the stream just made.
+//
+// The match is the answering model plus the token counts of this call inside
+// its time window. No match leaves every field empty: an absent route is
+// honest, a guessed one is not. The lookup is a free read of the gateway's own
+// log — it never spends a model call.
+func (c *Client) fillRouteFromLog(ctx context.Context, out *ChatResponse, since time.Time) {
+	if out == nil || out.Model == "" {
+		return
+	}
+	if out.Provider != "" || out.Strategy != "" {
+		return // headers answered; nothing to fill
+	}
+	lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	explain, err := c.ExplainRouting(lookupCtx, 50)
+	if err != nil || explain == nil {
+		return
+	}
+	windowStart := since.Add(-2 * time.Second).UnixMilli()
+	for _, e := range explain.Events {
+		if e.Model != out.Model {
+			continue
+		}
+		if e.TS != 0 && e.TS < windowStart {
+			continue
+		}
+		if e.InputTokens != nil && *e.InputTokens != out.Usage.PromptTokens {
+			continue
+		}
+		if e.OutputTokens != nil && *e.OutputTokens != out.Usage.CompletionTokens {
+			continue
+		}
+		out.Provider = e.Provider
+		out.Strategy = e.Strategy
+		if e.Cost != nil {
+			out.CostUSD = *e.Cost
+			out.CostKnown = true
+		}
+		if e.Retries > 0 {
+			out.Attempts = e.Retries + 1
+		}
+		return
+	}
 }
 
 // readRouteHeaders copies OmniRoute's route and cost headers onto the response.
@@ -834,13 +900,16 @@ func (c *Client) ListCombos(ctx context.Context) ([]Combo, error) {
 // credential — which is what OmniRoute's own handler documents as the safety
 // boundary for this endpoint.
 type RoutingEvent struct {
-	RequestID    string   `json:"requestId"`
-	Provider     string   `json:"provider"`
-	Model        string   `json:"model"`
-	Strategy     string   `json:"strategy"` // combo name, or "direct" when not routed through one
-	LatencyMS    int64    `json:"latencyMs"`
-	TTFTMS       *int64   `json:"ttftMs"` // null for non-streaming, or when nothing was forwarded
-	ITLMS        *int64   `json:"itlMs"`  // null unless streaming
+	RequestID string `json:"requestId"`
+	Provider  string `json:"provider"`
+	Model     string `json:"model"`
+	Strategy  string `json:"strategy"` // combo name, or "direct" when not routed through one
+	LatencyMS int64  `json:"latencyMs"`
+	// Both are fractional on the live gateway (ttftMs 715.875900000101,
+	// itlMs 1.4478600000031292). They were *int64, so every real response
+	// failed to decode and the whole routing log was unusable.
+	TTFTMS       *float64 `json:"ttftMs"` // null for non-streaming, or when nothing was forwarded
+	ITLMS        *float64 `json:"itlMs"`  // null unless streaming
 	InputTokens  *int64   `json:"inputTokens"`
 	OutputTokens *int64   `json:"outputTokens"`
 	Cost         *float64 `json:"cost"`
