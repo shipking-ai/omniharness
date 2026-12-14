@@ -77,6 +77,10 @@ artifacts are reused; agents continue from the stored transcript.`,
 				return printTaskJSON(resumed)
 			}
 			printTaskResult(resumed)
+			// A resumed run ends the same way a fresh one does. Leaving the
+			// summary off made the second run of a session the only one with no
+			// elapsed, files or resume line to work from.
+			sum.print(os.Stdout, ss.ID)
 			return nil
 		},
 	}
