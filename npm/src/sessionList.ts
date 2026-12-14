@@ -23,21 +23,49 @@ function snapshotPath(root: string, name: string): string {
   return join(sessionsDir(root), `${safe}.json`);
 }
 
-/** List saved snapshot names (newest mtime first); empty when none exist. */
-export async function listSessions(root: string): Promise<{ name: string; savedAt: string }[]> {
+/**
+ * What the session list knows about one snapshot.
+ *
+ * `state` and `costUSD` are absent on every snapshot saved before those facts
+ * were recorded, and the list shows nothing for them then — never a zero.
+ */
+export interface SavedSession {
+  name: string;
+  savedAt: string;
+  state?: string;
+  costUSD?: number;
+}
+
+/** List saved snapshots (newest mtime first); empty when none exist. */
+export async function listSessions(root: string): Promise<SavedSession[]> {
   try {
     const entries = await readdir(sessionsDir(root));
-    const out: { name: string; savedAt: string; mtime: number }[] = [];
+    const out: { name: string; savedAt: string; mtime: number; state?: string; costUSD?: number }[] = [];
     for (const entry of entries) {
       if (!entry.endsWith('.json')) continue;
       try {
         const raw = await readFile(join(sessionsDir(root), entry), 'utf8');
-        const data = JSON.parse(raw) as { savedAt?: unknown };
+        const data = JSON.parse(raw) as { savedAt?: unknown; state?: unknown; usage?: { costUSD?: unknown } };
         const info = await (await import('node:fs/promises')).stat(join(sessionsDir(root), entry));
-        out.push({ name: entry.slice(0, -5), savedAt: String(data.savedAt ?? ''), mtime: info.mtimeMs });
+        const row: (typeof out)[number] = {
+          name: entry.slice(0, -5),
+          savedAt: String(data.savedAt ?? ''),
+          mtime: info.mtimeMs,
+        };
+        if (typeof data.state === 'string' && data.state !== '') row.state = data.state;
+        const cost = data.usage?.costUSD;
+        // Only a cost the snapshot actually recorded is carried over. A
+        // missing or zero one stays missing, so the row can show nothing.
+        if (typeof cost === 'number' && Number.isFinite(cost) && cost > 0) row.costUSD = cost;
+        out.push(row);
       } catch { /* unreadable snapshot: skip */ }
     }
-    return out.sort((a, b) => b.mtime - a.mtime).map(({ name, savedAt }) => ({ name, savedAt }));
+    return out.sort((a, b) => b.mtime - a.mtime).map(({ name, savedAt, state, costUSD }) => ({
+      name,
+      savedAt,
+      ...(state === undefined ? {} : { state }),
+      ...(costUSD === undefined ? {} : { costUSD }),
+    }));
   } catch {
     return [];
   }
