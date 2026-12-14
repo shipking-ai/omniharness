@@ -115,8 +115,13 @@ for (const [width, layout] of [[120, 'split'], [80, 'replace']] as const) {
 // What matters is unchanged: a figure nobody measured is never shown.
 test('spend and tokens are reported once, by the footer, and only when measured', async () => {
   let out = await screen(120, true);
-  assert.ok(!out.includes(' in'), 'must not claim a context size before a reply reported one');
-  assert.ok(!out.includes('out'), 'must not claim an output token count');
+  	// A figure, then its label — not the substring " in" anywhere in the frame.
+	// The bare substring matched unrelated boot text (a path, "checking in"),
+	// so this test failed on a frame that carried no token count at all.
+	const TOKENS_IN = /\d[\d.,]*k?\s+in\b/;
+	const TOKENS_OUT = /\d[\d.,]*k?\s+out\b/;
+	assert.ok(!TOKENS_IN.test(out), 'must not claim a context size before a reply reported one');
+	assert.ok(!TOKENS_OUT.test(out), 'must not claim an output token count');
   assert.ok(!/\$\d/.test(out), 'must not claim a cost');
 
   // Once OmniRoute's cost-telemetry has been read, all three are real — and
