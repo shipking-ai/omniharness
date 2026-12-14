@@ -271,6 +271,10 @@ type Agent struct {
 	// repeats guards against the model spinning on one identical tool call;
 	// see stall.go. Reset at the start of every Run.
 	repeats repeatTracker
+	// nudged is spent once per run: when a model answers a task that needs
+	// work without calling any tool, it is asked once more before the run is
+	// called a failure. See Run.
+	nudged bool
 
 	deps   Deps
 	mu     sync.Mutex
@@ -507,13 +511,40 @@ func (a *Agent) Run(ctx context.Context) error {
 		}
 
 		msg := resp.Choices[0].Message
-		if msg.Content != "" {
+		usable := usableAnswer(msg.Content)
+		if usable {
 			a.Summary = composer.Summarize([]composer.Message{{Role: "assistant", Content: msg.Content}}, 1500)
 		}
 		a.setLifecycle(LifecycleThinking, task.StatusRunning, "thinking")
 
 		if len(msg.ToolCalls) == 0 {
-			// Final answer.
+			// A reply with no tool call ends the run. It is only an answer when
+			// the model did what was asked: a task that changes files, closed
+			// with prose and zero tool calls, did nothing — and an image-bot
+			// blob is not an answer at all. Both were reported as "completed"
+			// before this check existed.
+			needsWork := a.Profile.ModifiesFiles && a.ToolCalls == 0
+			if (needsWork || !usable) && !a.nudged {
+				a.nudged = true
+				if usable {
+					a.Transcript = append(a.Transcript, msg)
+				}
+				nudge := noToolCallNudge
+				if !usable {
+					nudge = unreadableReplyNudge
+				}
+				a.Transcript = append(a.Transcript, gateway.Message{Role: "user", Content: nudge})
+				a.publish(&event.LogMessageData{Level: "warn", Message: "the model replied without doing the work; asked once more"})
+				continue
+			}
+			if needsWork || !usable {
+				reason := "the model replied without calling any tool, so no work was done"
+				if !usable && msg.Content != "" {
+					reason = "the model's reply was not an answer: it looks like a tool blob rather than text"
+				}
+				a.setLifecycle(LifecycleFailed, task.StatusFailed, reason)
+				return fmt.Errorf("%s", reason)
+			}
 			if msg.Content != "" {
 				a.Transcript = append(a.Transcript, msg)
 			}
@@ -587,6 +618,41 @@ func (a *Agent) Run(ctx context.Context) error {
 	return fmt.Errorf("agent exceeded %d iterations", a.deps.MaxIterations)
 }
 
+const (
+	// noToolCallNudge asks a model that talked without acting to act. It is
+	// sent once; a second prose-only reply ends the run as a failure.
+	noToolCallNudge = "Your reply did not call any tool. This task asks for a change in the workspace, so describing the change is not the work. Call the tool that does it now."
+	// unreadableReplyNudge is for a reply that is a tool blob (an image or
+	// function envelope) rather than text. That is not an answer, and it must
+	// never be shown or saved as one.
+	unreadableReplyNudge = "Your reply was not an answer: it looks like a tool blob rather than text. Call one of the tools you were given, or reply in one short plain-text sentence."
+)
+
+// usableAnswer reports whether a reply is something a person could read: not
+// empty, and not a tool blob the model emitted instead of calling a tool. A
+// streamed image-bot envelope was once stored as a task's answer and printed as
+// its result; this is the check that keeps that out.
+func usableAnswer(s string) bool {
+	t := strings.TrimSpace(s)
+	if t == "" {
+		return false
+	}
+	lower := strings.ToLower(t)
+	if strings.HasPrefix(lower, "<function") || strings.HasPrefix(lower, "<tool>") {
+		return false
+	}
+	if strings.HasPrefix(t, "{") {
+		var probe struct {
+			ChatbotMessage string `json:"chatbot_message"`
+			ImageURL       string `json:"image_url"`
+		}
+		if json.Unmarshal([]byte(t), &probe) == nil && probe.ChatbotMessage != "" {
+			return false
+		}
+	}
+	return true
+}
+
 // callModel composes context and performs one model call.
 func (a *Agent) callModel(ctx context.Context, toolSpecs []gateway.ToolSpec, roleCfg RoleConfig) (*gateway.ChatResponse, error) {
 	// One call may run on a different model than the rest — an image
@@ -619,7 +685,7 @@ func (a *Agent) callModel(ctx context.Context, toolSpecs []gateway.ToolSpec, rol
 	}
 
 	a.setLifecycle(LifecycleThinking, task.StatusRunning, "thinking")
-	a.publish(&event.ModelRequestedData{Model: modelRef, TaskID: a.TaskID, AgentID: a.ID, Stream: false, Reason: reason})
+	a.publish(&event.ModelRequestedData{Model: modelRef, TaskID: a.TaskID, AgentID: a.ID, Stream: true, Reason: reason})
 
 	start := time.Now()
 	req := gateway.ChatRequest{
@@ -627,7 +693,17 @@ func (a *Agent) callModel(ctx context.Context, toolSpecs []gateway.ToolSpec, rol
 		Messages: toGatewayMessages(out.Messages),
 		Tools:    toolSpecs,
 	}
-	resp, err := a.deps.Gateway.Chat(ctx, req)
+	// Text is published as it arrives so the surfaces show the reply being
+	// written, not one blob at the end. A gateway that will not stream falls
+	// back inside ChatStream; the callback is then simply not called.
+	var streamed int64
+	resp, err := a.deps.Gateway.ChatStream(ctx, req, func(piece string) {
+		streamed += int64(utf8.RuneCountInString(piece))
+		a.publish(&event.ModelDeltaData{
+			Model: modelRef, TaskID: a.TaskID, AgentID: a.ID,
+			Text: piece, Chars: streamed,
+		})
+	})
 	latency := time.Since(start)
 	if err != nil {
 		a.publish(&event.ModelFailedData{Model: modelRef, TaskID: a.TaskID, AgentID: a.ID, Error: err.Error()})

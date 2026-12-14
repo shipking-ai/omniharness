@@ -35,6 +35,7 @@ func init() {
 	register(func() Payload { return &AgentCancelledData{} })
 	register(func() Payload { return &AgentTranscriptData{} })
 	register(func() Payload { return &ModelRequestedData{} })
+	register(func() Payload { return &ModelDeltaData{} })
 	register(func() Payload { return &ModelRespondedData{} })
 	register(func() Payload { return &ModelFailedData{} })
 	register(func() Payload { return &ToolRequestedData{} })
@@ -214,6 +215,21 @@ type ModelRequestedData struct {
 }
 
 func (*ModelRequestedData) EventType() Type { return ModelRequested }
+
+// ModelDeltaData accompanies ModelDelta: one piece of a reply as it arrives
+// from a streamed call. Text is the new piece only; Chars is how much of the
+// reply has arrived so far, which is what a live line shows — a stream can
+// send a single character per event.
+type ModelDeltaData struct {
+	Provider string `json:"provider,omitempty"`
+	Model    string `json:"model"`
+	TaskID   string `json:"taskId,omitempty"`
+	AgentID  string `json:"agentId,omitempty"`
+	Text     string `json:"text"`
+	Chars    int64  `json:"chars"`
+}
+
+func (*ModelDeltaData) EventType() Type { return ModelDelta }
 
 // ModelRespondedData accompanies ModelResponded.
 type ModelRespondedData struct {
