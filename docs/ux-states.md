@@ -106,6 +106,26 @@ not say "something went wrong", and it never claims a result it did not check.
 | unknown session | `session "<id>" not found — run `omniharness sessions` to list them` |
 | unknown page or path | `404`, with no HTML body, so a client parsing JSON is not handed a page |
 
+## End of a run
+
+The last block a run prints has five lines, in this order, and no more:
+
+| line | shown when |
+| --- | --- |
+| `elapsed` | always |
+| `cost` | the gateway priced at least one call |
+| `files` | at least one write happened — each file once |
+| `checks` | a `run_command` or an evaluator ran — one line each, `ok` or `FAIL` |
+| `resume` | always: `omniharness resume <session id>` |
+
+A check that ended in a denial or a failure is `FAIL`, never `ok`.
+
+## Doctor
+
+`doctor` reads and reports. It writes nothing, not even a directory it finds
+missing. `doctor --fix` prints the changes it would make, asks, and applies them
+only on a yes; silence is a no. It never starts a run and never calls a model.
+
 ## Numbers
 
 A number is shown only when it was measured. A cost nobody priced is absent,

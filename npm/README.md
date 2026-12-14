@@ -14,12 +14,18 @@ omniharness            # launch the TUI in the current working directory
 | Command | |
 |---|---|
 | `omniharness` | launch the interactive TUI |
-| `omniharness doctor` | check the gateway connection + auth, safely (key is masked) |
+| `omniharness doctor` | check the gateway connection and the key, and change nothing while doing it |
 | `omniharness models` | list the routing catalog — combos, `auto/*`, providers |
 | `omniharness update` | self-update to the latest npm release |
 | `omniharness --version` / `--help` | version / usage |
 
 Everything else happens inside the TUI.
+
+This launcher has no `doctor --fix`: write the config and pick a working combo
+with the Go CLI (`omniharness doctor --fix` from a
+[release archive](https://github.com/shipking-ai/omniharness/releases)), or edit
+`~/.omniharness.toml` by hand. `doctor` here only reads; it never writes a file
+and never starts a run.
 
 ## Connect to OmniRoute
 

@@ -673,7 +673,12 @@ underneath, which was never really about browsers:
 - **Still no Electron.** `omniharness desktop` opens the UI in app mode in a
   Chromium-family browser the machine already has, with its own profile. A
   bundled runtime would add ~150MB to a binary whose point is that it is one
-  file, and would buy nothing a `--app` window does not already give.
+  file, and would buy nothing a `--app` window does not already give. There is
+  a desktop *command*, not a desktop app, and the docs elsewhere say the same.
+- **One command writes, and it asks.** `doctor` only reads; `doctor --fix`
+  prints the plan, asks, and writes the config, the data directory and a
+  workable combo only after a yes. Nothing in the harness changes a machine's
+  files on a command the caller read as a report.
 - **The engine gained nothing web-shaped.** Both front-ends are clients of the
   same HTTP API, which existed for scripts and CI first. `internal/` has no
   idea a browser exists.

@@ -23,7 +23,7 @@ Route once, run anywhere — plan, build, research, or turn a swarm loose.
 
 If you use OmniRoute, generic coding agents feel slow against it — they were built for one provider and bolt routing on afterward. OmniHarness is the other way round: **OmniRoute is the execution layer, and everything above it is native to that model.** One `provider/model` intent goes out; routing, quota, failover, and provider translation stay where they belong. The harness stays fast on your gateway and still works if you point it somewhere else.
 
-It ships as two programs on one version line. `omniharness-cli` on npm is the terminal UI you install and use; the Go CLI in this repository is the orchestration engine and a scriptable command line. `omniharness serve` puts that same engine behind a page in your browser — loopback only, the same run states and the same approval card as the terminal. There is no separate desktop app: the served page is that surface, and a window that shows it is a browser.
+It ships as two programs on one version line. `omniharness-cli` on npm is the terminal UI you install and use; the Go CLI in this repository is the orchestration engine and a scriptable command line. `omniharness serve` puts that same engine behind a page in your browser — loopback only, the same run states and the same approval card as the terminal. `omniharness desktop` opens that page in a window of its own, using a Chromium-family browser already on the machine. Nothing is bundled: no Electron, no second download.
 
 ## Install
 
@@ -118,9 +118,18 @@ omniharness doctor                       # check endpoint + auth, safely
 omniharness run "fix the failing test"   # headless, current directory
 omniharness stack                        # choose the model combo
 omniharness stats                        # spend, tool use and outcomes — by model, tool and strategy
+omniharness doctor --fix                 # offer to write the config and pick a combo that works
 omniharness serve                        # the browser UI on http://127.0.0.1:20140/
+omniharness desktop                      # that page in a window of its own
 omniharness sessions | models            # saved sessions, the routing catalog
 ```
+
+`doctor` only reads. `doctor --fix` prints every change it would make, asks, and
+writes only after a yes; it never starts a run and never spends money.
+
+When a run ends, it prints a short block: elapsed time, the cost when the
+gateway priced it, the files it changed, every check it ran with how each
+ended, and the command that picks the session back up (`omniharness resume <id>`).
 
 `run` flags:
 
@@ -138,7 +147,8 @@ omniharness sessions | models            # saved sessions, the routing catalog
 | `--max-tool-calls <n>` | tool-call budget |
 | `--quiet` | no progress; the result still prints |
 
-`serve` takes `--port` (default 20140) and binds to loopback only.
+`serve` takes `--port` (default 20140) and binds to loopback only. `desktop`
+takes `--port` (20140), `--width` (1280) and `--height` (860).
 
 Prebuilt binaries ship with every [release](https://github.com/shipking-ai/omniharness/releases) — linux, macOS and Windows, amd64 and arm64. Download the archive for your platform, or build from a checkout with `go build ./cmd/omniharness`.
 
