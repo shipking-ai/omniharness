@@ -77,12 +77,14 @@ cd npm && npm run dev         # the npm terminal UI
 - `go test ./...` — 28 packages pass
 - `scripts/check-versions.sh` — pass
 - `npm run typecheck` — pass, both configs
-- `npm test` — 328 tests. Three runs in a row passed 328 / 0. Later runs on
-  the same machine failed 1 to 8 tests each, while a video transcode kept the
-  CPU busy: child processes that did not start (`0xC0000142`), a stub server
-  that reset a connection mid-test, and frames that arrived after the time a
-  test allows. Green three times in a row is not yet re-confirmed after the
-  last two test-only commits.
+- `npm test` — 328 tests. Three runs in a row passed 328 / 0 while the machine
+  was idle. Three more runs after the timing fixes, with a video transcode
+  (`HandBrake`) using about seven cores, gave 320 / 8, 320 / 8 and 316 / 12.
+  Every failure there is a load failure, not a product failure: child
+  processes that did not start (`0xC0000142`), a burst stretched past its
+  debounce window, and a swarm that stalled after its first tool call. Green
+  three times in a row is not yet recorded after the last four test-only
+  commits.
 
 ## Not verified
 
@@ -92,9 +94,11 @@ cd npm && npm run dev         # the npm terminal UI
 - The desktop window was never opened on this machine.
 - `doctor --fix` writing a combo was tested against a dead endpoint; the live
   catalog branch was not exercised.
-- Two tests still use a wall-clock wait and fail on a slow machine, though not
-  on an idle one. `tui.test.ts` waits 450ms for a 300ms key-detection timeout.
-  `swarm-integration.test.ts` gives three worker lanes a fixed time to finish.
-  Both need a wait for the condition, as the other timing tests in this branch
-  now do.
+- The suite could not be run clean on this machine: a video transcode kept
+  the CPU busy, and the last three runs failed 8 to 12 tests each. All of them
+  were timing or process-start failures. They need a rerun on an idle machine.
+- `debounce.test.ts` and `resizeDebounce.test.ts` still send their burst 5ms
+  apart inside a 20–30ms window. Both failed in the loaded runs above. They
+  need the same treatment as `resize-storm.test.ts`: send the burst in one
+  turn and count deliveries.
 - Node here is v26.8.2. CI pins Node 24.
