@@ -111,6 +111,11 @@
     display:block;width:100%;text-align:left;border:0;background:transparent;
     color:var(--ink-2);font-size:13px;padding:7px 9px;border-radius:var(--r-sm);
     cursor:pointer;overflow:hidden;
+    /* The list is a column flex box, so a row shrinks to fit the space left
+       over: each row collapsed to about 16px while its two lines need 36, and
+       the name and its facts drew over each other. A row keeps its height and
+       the list scrolls instead. */
+    flex:none;
   }
   .sessions .session:hover{background:var(--s2);color:var(--ink)}
   .sessions .session.active{background:var(--s3);color:var(--ink);box-shadow:inset 2px 0 0 var(--accent)}
