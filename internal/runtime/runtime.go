@@ -362,6 +362,9 @@ type RunOptions struct {
 	Budget budget.Budget
 	// ApproveAll auto-grants high-risk approvals.
 	ApproveAll bool
+	// Mode is the working mode for this run (plan, build, research, crazy).
+	// Empty keeps the historical no-mode behavior.
+	Mode task.Mode
 }
 
 // RunTask analyzes, plans and executes a task, returning the durable task.
@@ -392,6 +395,7 @@ func (r *Runtime) RunTask(ctx context.Context, sessionID, prompt string, opts Ru
 		Prompt:    prompt,
 		CWD:       r.Workspace,
 		SessionID: sessionID,
+		Mode:      opts.Mode,
 		Budget:    r.budgetFor(opts.Budget),
 		Deadline:  time.Now().Add(opts.Deadline).UTC(),
 	}

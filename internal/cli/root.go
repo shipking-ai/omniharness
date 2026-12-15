@@ -109,12 +109,13 @@ records.`,
 func newStartCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:     "start",
-		Short:   "Open the legacy Go cockpit in this terminal",
+		Short:   "Open the Go terminal UI in this terminal",
 		Example: `  omniharness start`,
-		Long: "Open the legacy Go cockpit in this terminal.\n\n" +
-			"The supported terminal UI is the npm package: npm install -g omniharness-cli,\n" +
-			"then run `omniharness`. This command authenticates the same way and opens\n" +
-			"the Go cockpit, which is kept for scripting and for a machine without Node.",
+		Long: "Open the Go terminal UI (Bubble Tea cockpit) in this terminal.\n\n" +
+			"Cycle working modes with Ctrl+E or set one with /mode <name>; the mode\n" +
+			"shows on the home mode dial, the bottom hint row and the composer prompt.\n" +
+			"The npm package omniharness-cli is a separate terminal UI on the same\n" +
+			"version line with its own engine and permission-mode axis.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runTUI(cmd.Context(), rootOpts)
@@ -125,11 +126,13 @@ func newStartCmd() *cobra.Command {
 func newTUISubCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:     "tui",
-		Short:   "Open the legacy Go cockpit in this terminal",
+		Short:   "Open the Go terminal UI in this terminal",
 		Example: `  omniharness tui`,
-		Long: "Open the legacy Go cockpit.\n\n" +
-			"The terminal UI people install is the npm package:\n" +
-			"npm install -g omniharness-cli, then run `omniharness`.",
+		Long: "Open the Go terminal UI (Bubble Tea cockpit).\n\n" +
+			"Cycle working modes with Ctrl+E or set one with /mode <name>; the mode\n" +
+			"shows on the home mode dial, the bottom hint row and the composer prompt.\n" +
+			"The npm package omniharness-cli is a separate terminal UI on the same\n" +
+			"version line with its own engine and permission-mode axis.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runTUI(cmd.Context(), rootOpts)

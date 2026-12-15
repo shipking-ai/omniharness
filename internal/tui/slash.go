@@ -16,6 +16,7 @@ type slashCommand struct {
 var slashCommands = []slashCommand{
 	{"/help", "keyboard shortcuts"},
 	{"/model", "pick a model"},
+	{"/mode", "switch working mode (plan, build, research, crazy)"},
 	{"/sessions", "switch session"},
 	{"/usage", "quota and spend"},
 	{"/clear", "clear the transcript"},

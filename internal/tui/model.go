@@ -189,6 +189,10 @@ type Model struct {
 	program       *tea.Program
 	width, height int
 
+	// mode is the working mode for the next task: plan, build, research or
+	// crazy. It is switched with Ctrl+E or /mode <name>.
+	mode task.Mode
+
 	// Live task state.
 	sessionID      string
 	taskID         string
@@ -349,6 +353,7 @@ func New(cfg config.Config, rt *runtime.Runtime, configPath string) *Model {
 		input:        in,
 		inputFocused: false,
 		status:       task.StatusPending,
+		mode:         task.ModeBuild,
 		styles:       styles,
 		modelStatID:  map[string]int{},
 		turnRouteIdx: -1,
@@ -702,12 +707,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.inputFocused = true
 		return m, m.input.Focus()
 	case "ctrl+e", "ctrl+E":
-		m.closeSlash()
-		m.endpointInput = true
-		m.keyInput = false
-		m.input.SetValue(m.cfg.OmniRoute.Endpoint)
-		m.input.Placeholder = "OmniRoute endpoint URL (e.g. http://localhost:20128)"
-		m.inputFocused = true
+		m.cycleMode()
 		return m, m.input.Focus()
 	case "ctrl+t", "ctrl+T":
 		// Diagnostics, not front-line: what this run can actually do, by
@@ -935,13 +935,14 @@ func (m *Model) startTask(prompt string) tea.Cmd {
 	m.cancel = cancel
 	m.running = true
 	m.status = task.StatusRunning
+	mode := m.currentMode()
 	rt := m.rt
 	return func() tea.Msg {
 		ss, err := rt.NewSession("", truncate(prompt, 60))
 		if err != nil {
 			return taskDoneMsg{Err: err}
 		}
-		tsk, err := rt.RunTask(ctx, ss.ID, prompt, runtime.RunOptions{})
+		tsk, err := rt.RunTask(ctx, ss.ID, prompt, runtime.RunOptions{Mode: mode})
 		return taskDoneMsg{Task: tsk, Err: err}
 	}
 }
@@ -1027,7 +1028,16 @@ func (m *Model) handleCommand(cmd string) tea.Cmd {
 	case "/help":
 		m.overlay = OverlayHelp
 	case "/settings":
-		m.chat(chatHarness, fmt.Sprintf("Endpoint: %s | Model: %s | Budget: $%.2f", m.cfg.OmniRoute.Endpoint, m.cfg.Models.Default, m.cfg.Budgets.MaxCostUSD))
+		m.chat(chatHarness, fmt.Sprintf("Endpoint: %s | Model: %s | Mode: %s | Budget: $%.2f", m.cfg.OmniRoute.Endpoint, m.cfg.Models.Default, m.currentMode(), m.cfg.Budgets.MaxCostUSD))
+	case "/mode":
+		if len(args) > 1 {
+			if !m.setMode(args[1]) {
+				return m.noteError(fmt.Errorf("unknown mode %q — choose plan, build, research or crazy", args[1]))
+			}
+			m.chat(chatHarness, "mode → "+string(m.currentMode()))
+		} else {
+			m.chat(chatHarness, fmt.Sprintf("mode: %s — %s (Ctrl+E cycles plan, build, research, crazy)", m.currentMode(), modeDescription(m.currentMode())))
+		}
 	case "/model":
 		if len(args) > 1 {
 			id := args[1]
@@ -1057,7 +1067,7 @@ func (m *Model) handleCommand(cmd string) tea.Cmd {
 	case "/quit":
 		return tea.Quit
 	case "/status":
-		m.chat(chatHarness, fmt.Sprintf("Status: %s | Agents: %d | Combo: %s", m.status, len(m.agents), m.cfg.Models.Default))
+		m.chat(chatHarness, fmt.Sprintf("Status: %s | Mode: %s | Agents: %d | Combo: %s", m.status, m.currentMode(), len(m.agents), m.cfg.Models.Default))
 	case "/key":
 		m.keyInput = true
 		m.input.SetValue("")

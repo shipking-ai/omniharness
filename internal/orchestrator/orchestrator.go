@@ -259,6 +259,12 @@ func (o *Orchestrator) analyze(ctx context.Context, t *task.Task, budgets *budge
 	}
 	t.Profile = o.deps.Analyzer.Analyze(t.Spec)
 	o.deepen(ctx, t, budgets)
+	// Plan and research are read-only modes: the prompt may ask for a change,
+	// but this run will not make one, so it must not be held to the "working
+	// tree changed" check.
+	if task.Mode(t.Spec.Mode).IsReadOnly() {
+		t.Profile.ModifiesFiles = false
+	}
 	if err := o.deps.Store.UpdateTask(t); err != nil {
 		return err
 	}
@@ -677,6 +683,14 @@ func (o *Orchestrator) runAgent(ctx context.Context, t *task.Task, role agent.Ro
 func (o *Orchestrator) verifyAndRepair(ctx context.Context, t *task.Task, plan strategy.Plan, outputs map[string]string, replanReason string, artifacts *sync.Map, budgets *budget.Tracker) error {
 	final := o.finalOutput(plan, outputs)
 	t.Result = &task.Result{Summary: final, Output: final, Artifacts: artifactList(artifacts)}
+	// Read-only modes deliver a plan or an evidence answer. Running build/test
+	// evaluation against a tree the mode deliberately did not change would
+	// fail the run for doing exactly what it was asked to do.
+	if task.Mode(t.Spec.Mode).IsReadOnly() {
+		t.Status = task.StatusCompleted
+		_ = o.deps.Store.UpdateTask(t)
+		return nil
+	}
 
 	for cycle := 1; ; cycle++ {
 		if ctx.Err() != nil {

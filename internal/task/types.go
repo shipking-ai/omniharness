@@ -72,6 +72,7 @@ type Spec struct {
 	Prompt    string            `json:"prompt"`
 	CWD       string            `json:"cwd,omitempty"`
 	SessionID string            `json:"sessionId,omitempty"`
+	Mode      Mode              `json:"mode,omitempty"`
 	Budget    budget.Budget     `json:"budget,omitempty"`
 	Deadline  time.Time         `json:"deadline,omitempty"`
 	Tags      map[string]string `json:"tags,omitempty"`
