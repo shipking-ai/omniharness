@@ -192,9 +192,9 @@ func (m *Model) renderModelPicker() string {
 	if w < 20 {
 		w = 20
 	}
+	const hint = "type to filter  up/down  enter save  esc cancel"
 	var b strings.Builder
 	b.WriteString(m.styles.title.Render(truncate("pick a model", w)) + "\n")
-	b.WriteString(m.styles.muted.Render(truncate("type to filter  up/down  enter save  esc cancel", w)) + "\n")
 	if m.pickerFilter == "" {
 		b.WriteString(m.styles.muted.Render("filter: (type a name)") + "\n")
 	} else {
@@ -208,7 +208,8 @@ func (m *Model) renderModelPicker() string {
 	entries := m.filteredEntries()
 	if len(entries) == 0 {
 		b.WriteString(m.styles.muted.Render(truncate("nothing matches "+strconv.Quote(m.pickerFilter), w)) + "\n")
-		b.WriteString("\n" + m.styles.muted.Render(truncate("current: "+m.cfg.Models.Default, w)))
+		b.WriteString("\n" + m.styles.muted.Render(truncate("current: "+m.cfg.Models.Default, w)) + "\n")
+		b.WriteString(m.styles.muted.Render(truncate(hint, w)))
 		return b.String()
 	}
 	if m.pickerSel >= len(entries) {
@@ -270,7 +271,8 @@ func (m *Model) renderModelPicker() string {
 		}
 		b.WriteString(m.pickerLine(*r.entry, r.sel, w) + "\n")
 	}
-	b.WriteString("\n" + m.styles.muted.Render(truncate("current: "+m.cfg.Models.Default, w)))
+	b.WriteString("\n" + m.styles.muted.Render(truncate("current: "+m.cfg.Models.Default, w)) + "\n")
+	b.WriteString(m.styles.muted.Render(truncate(hint, w)))
 	return b.String()
 }
 

@@ -68,13 +68,28 @@ const (
 	chatRoute
 	chatResult
 	chatError
+	chatTool
 )
+
+// toolRow is one tool call in the transcript: the call as a person reads it
+// and the result that hangs below it.
+type toolRow struct {
+	Tool   string // raw tool name from the event
+	Label  string // display form, e.g. "Bash(npm test)"
+	Output string
+	Status string // "", "completed" or "failed"
+	Err    string
+}
 
 // chatLine is one bubble in the chat thread.
 type chatLine struct {
 	Kind chatKind
 	Text string
 	Time string
+	// Working marks a route line that is the live spinner row rather than
+	// the past-tense summary it becomes when the turn ends.
+	Working bool
+	Tool    *toolRow
 }
 
 // modelStat aggregates one model's usage in the current session.
@@ -191,8 +206,27 @@ type Model struct {
 	// line's time when the gateway did not report a latency.
 	turnStart time.Time
 	// turnRouteIdx is the index in conversation of this turn's single route
-	// line, or -1 when there is none yet.
+	// line, or -1 when there is none yet. The same row is the live spinner
+	// while working and the past-tense summary when the turn ends.
 	turnRouteIdx int
+	// turnCount picks the whimsical gerund for a turn; gerund is fixed for
+	// the whole turn so ticks only animate the spinner glyph and clock.
+	turnCount int
+	gerund    string
+	// turnTokensIn and turnTokensOut are the measured tokens for this turn,
+	// shown on the working row once a call has been measured and on the
+	// final summary line.
+	turnTokensIn  int64
+	turnTokensOut int64
+	// toolsExpanded shows every output line of collapsed tool results. Ctrl+O
+	// toggles it when there is something collapsed, otherwise it opens the
+	// model picker.
+	toolsExpanded bool
+	// Slash command menu: open while the prompt starts with / and the filter
+	// has no spaces. slashSel is the highlighted entry.
+	slashOpen       bool
+	slashSel        int
+	slashFilterLast string
 	// liveWorking is true while a model call for this turn is in flight: the
 	// route line shows a working marker until the reply lands.
 	liveWorking bool
@@ -264,15 +298,18 @@ type Model struct {
 
 // Styles holds the visual language.
 type Styles struct {
-	base   lipgloss.Style
-	muted  lipgloss.Style
-	accent lipgloss.Style
-	ok     lipgloss.Style
-	err    lipgloss.Style
-	warn   lipgloss.Style
-	border lipgloss.Style
-	footer lipgloss.Style
-	title  lipgloss.Style
+	base    lipgloss.Style
+	muted   lipgloss.Style
+	subtle  lipgloss.Style
+	accent  lipgloss.Style
+	ok      lipgloss.Style
+	err     lipgloss.Style
+	warn    lipgloss.Style
+	rule    lipgloss.Style
+	border  lipgloss.Style
+	footer  lipgloss.Style
+	title   lipgloss.Style
+	palette palette
 }
 
 // New builds the TUI model.
@@ -280,7 +317,7 @@ func New(cfg config.Config, rt *runtime.Runtime, configPath string) *Model {
 	styles := makeStyles(cfg.TUI.Color)
 	in := textinput.New()
 	in.Placeholder = "describe a task…"
-	in.Prompt = "> "
+	in.Prompt = "❯ "
 	in.PromptStyle = styles.accent
 	in.PlaceholderStyle = styles.muted
 	in.CharLimit = 1000
@@ -300,29 +337,45 @@ func New(cfg config.Config, rt *runtime.Runtime, configPath string) *Model {
 }
 
 func makeStyles(color bool) Styles {
+	light, truecolor := detectTerminalTheme()
+	return makeStylesFor(light, truecolor, color)
+}
+
+// makeStylesFor builds the styles for an explicit theme, so tests can check
+// both truecolor variants and the 16-colour fallback without touching the
+// environment.
+func makeStylesFor(light, truecolor, color bool) Styles {
+	p := themePalette(light, truecolor)
 	if !color {
 		return Styles{
-			base:   lipgloss.NewStyle(),
-			muted:  lipgloss.NewStyle().Faint(true),
-			accent: lipgloss.NewStyle().Bold(true),
-			ok:     lipgloss.NewStyle().Bold(true),
-			err:    lipgloss.NewStyle().Bold(true),
-			warn:   lipgloss.NewStyle().Bold(true),
-			border: lipgloss.NewStyle().Border(lipgloss.NormalBorder()).Padding(0, 1),
-			footer: lipgloss.NewStyle().Faint(true).Padding(0, 1),
-			title:  lipgloss.NewStyle().Bold(true),
+			base:    lipgloss.NewStyle(),
+			muted:   lipgloss.NewStyle().Faint(true),
+			subtle:  lipgloss.NewStyle().Faint(true),
+			accent:  lipgloss.NewStyle().Bold(true),
+			ok:      lipgloss.NewStyle().Bold(true),
+			err:     lipgloss.NewStyle().Bold(true),
+			warn:    lipgloss.NewStyle().Bold(true),
+			rule:    lipgloss.NewStyle().Faint(true),
+			border:  lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Padding(0, 1),
+			footer:  lipgloss.NewStyle().Faint(true).Padding(0, 1),
+			title:   lipgloss.NewStyle().Bold(true),
+			palette: p,
 		}
 	}
+	c := func(v string) lipgloss.Color { return lipgloss.Color(v) }
 	return Styles{
-		base:   lipgloss.NewStyle(),
-		muted:  lipgloss.NewStyle().Faint(true),
-		accent: lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("39")),
-		ok:     lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("42")),
-		err:    lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("203")),
-		warn:   lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("214")),
-		border: lipgloss.NewStyle().Border(lipgloss.NormalBorder()).BorderForeground(lipgloss.Color("240")).Padding(0, 1),
-		footer: lipgloss.NewStyle().Faint(true).Foreground(lipgloss.Color("244")).Padding(0, 1),
-		title:  lipgloss.NewStyle().Bold(true),
+		base:    lipgloss.NewStyle(),
+		muted:   lipgloss.NewStyle().Foreground(c(p.dim)),
+		subtle:  lipgloss.NewStyle().Foreground(c(p.subtle)),
+		accent:  lipgloss.NewStyle().Bold(true).Foreground(c(p.accent)),
+		ok:      lipgloss.NewStyle().Foreground(c(p.success)),
+		err:     lipgloss.NewStyle().Bold(true).Foreground(c(p.err)),
+		warn:    lipgloss.NewStyle().Bold(true).Foreground(c(p.warning)),
+		rule:    lipgloss.NewStyle().Foreground(c(p.rule)),
+		border:  lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(c(p.subtle)).Padding(0, 1),
+		footer:  lipgloss.NewStyle().Foreground(c(p.dim)).Padding(0, 1),
+		title:   lipgloss.NewStyle().Bold(true),
+		palette: p,
 	}
 }
 
@@ -341,7 +394,7 @@ func (m *Model) startBoot() tea.Cmd {
 func (m *Model) refreshInterval() time.Duration {
 	ms := m.cfg.TUI.RefreshMS
 	if ms <= 0 {
-		ms = 100
+		ms = 120
 	}
 	if ms < 30 {
 		ms = 30
@@ -464,7 +517,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tickMsg:
 		m.frame++
 		if m.liveWorking {
-			m.setTurnRoute(m.workingLine())
+			m.setTurnRoute(m.workingLine(), true)
 		}
 		if m.sessionID != "" {
 			if mm, err := telemetry.ForSession(m.rt.Store, m.sessionID); err == nil {
@@ -527,6 +580,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.modelStatID = map[string]int{}
 		m.turnStart = time.Now()
 		m.turnRouteIdx = -1
+		m.turnTokensIn = 0
+		m.turnTokensOut = 0
 		m.liveWorking = false
 		m.liveProvider = ""
 		return m, nil
@@ -589,12 +644,19 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// shortcut anyone finds.
 	switch msg.String() {
 	case "ctrl+o", "ctrl+O":
+		// Expand collapsed tool output first: there is something on screen
+		// waiting for the key. With nothing collapsed it picks a model.
+		if m.hasCollapsibleTools() {
+			m.toolsExpanded = !m.toolsExpanded
+			return m, nil
+		}
 		return m, m.openPicker()
 	case "ctrl+a", "ctrl+A":
 		m.overlay = OverlaySessions
 		m.refreshSessions()
 		return m, nil
 	case "ctrl+k", "ctrl+K":
+		m.closeSlash()
 		m.keyInput = true
 		m.endpointInput = false
 		m.input.SetValue("")
@@ -602,6 +664,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.inputFocused = true
 		return m, m.input.Focus()
 	case "ctrl+e", "ctrl+E":
+		m.closeSlash()
 		m.endpointInput = true
 		m.keyInput = false
 		m.input.SetValue(m.cfg.OmniRoute.Endpoint)
@@ -627,6 +690,17 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.inputFocused {
 		switch msg.String() {
 		case "enter":
+			if m.slashOpen && !m.keyInput && !m.endpointInput {
+				cmd := strings.TrimSpace(m.input.Value())
+				entries := m.slashEntries()
+				if len(entries) > 0 && m.slashSel >= 0 && m.slashSel < len(entries) {
+					cmd = entries[m.slashSel].Name
+				}
+				m.input.SetValue("")
+				m.closeSlash()
+				m.inputFocused = false
+				return m, m.handleCommand(cmd)
+			}
 			val := strings.TrimSpace(m.input.Value())
 			if val == "" {
 				return m, nil
@@ -644,14 +718,41 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			return m, m.startTask(val)
 		case "esc":
+			if m.slashOpen {
+				m.input.SetValue("")
+				m.closeSlash()
+				return m, nil
+			}
 			m.inputFocused = false
 			m.keyInput = false
 			m.endpointInput = false
 			m.input.Placeholder = "describe a task…"
 			return m, nil
+		case "up", "ctrl+p":
+			if m.slashOpen && m.slashSel > 0 {
+				m.slashSel--
+				return m, nil
+			}
+			if m.slashOpen {
+				return m, nil
+			}
+			var cmd tea.Cmd
+			m.input, cmd = m.input.Update(msg)
+			return m, cmd
+		case "down", "ctrl+n":
+			if m.slashOpen {
+				if n := len(m.slashEntries()); m.slashSel < n-1 {
+					m.slashSel++
+				}
+				return m, nil
+			}
+			var cmd tea.Cmd
+			m.input, cmd = m.input.Update(msg)
+			return m, cmd
 		default:
 			var cmd tea.Cmd
 			m.input, cmd = m.input.Update(msg)
+			m.syncSlash()
 			return m, cmd
 		}
 	}
@@ -898,6 +999,25 @@ func (m *Model) handleCommand(cmd string) tea.Cmd {
 			return m.applyCombo(id)
 		}
 		return m.openPicker()
+	case "/sessions":
+		m.overlay = OverlaySessions
+		m.refreshSessions()
+	case "/usage":
+		q := statusQuota(m.quotaLine)
+		if q == "" {
+			q = "the gateway did not report a quota"
+		}
+		if m.metrics.CostUSD > 0 {
+			q += fmt.Sprintf(" · $%.4f spent", m.metrics.CostUSD)
+		}
+		m.chat(chatHarness, "usage: "+q)
+	case "/clear":
+		m.conversation = nil
+		m.turnRouteIdx = -1
+		m.previewText = ""
+		m.previewModel = ""
+	case "/quit":
+		return tea.Quit
 	case "/status":
 		m.chat(chatHarness, fmt.Sprintf("Status: %s | Agents: %d | Combo: %s", m.status, len(m.agents), m.cfg.Models.Default))
 	case "/key":
@@ -970,9 +1090,13 @@ func (m *Model) applyEvent(e event.Event) {
 		m.chat(chatUser, truncate(d.Prompt, 500))
 		m.turnStart = time.Now()
 		m.turnRouteIdx = -1
+		m.turnTokensIn = 0
+		m.turnTokensOut = 0
+		m.gerund = gerundFor(m.turnCount)
+		m.turnCount++
 		m.liveProvider = ""
 		m.liveWorking = true
-		m.setTurnRoute(m.workingLine())
+		m.setTurnRoute(m.workingLine(), true)
 	case event.StrategySelected:
 		var d event.StrategySelectedData
 		decode(e, &d)
@@ -1002,12 +1126,14 @@ func (m *Model) applyEvent(e event.Event) {
 			m.liveProvider = d.Provider
 		}
 		m.liveWorking = true
-		m.setTurnRoute(m.workingLine())
+		m.setTurnRoute(m.workingLine(), true)
 	case event.ModelResponded:
 		var d event.ModelRespondedData
 		decode(e, &d)
 		m.previewText = ""
 		m.previewModel = ""
+		m.turnTokensIn += d.TokensIn
+		m.turnTokensOut += d.TokensOut
 		if m.metrics.ModelCalls == 0 {
 			m.metrics = telemetry.SessionMetrics{}
 		}
@@ -1025,7 +1151,7 @@ func (m *Model) applyEvent(e event.Event) {
 			s.LastState = "ok"
 		})
 		m.liveWorking = false
-		m.setTurnRoute(m.finalRouteLine(d))
+		m.setTurnRoute(m.summaryLine(), false)
 		m.internal(replyLine(d))
 	case event.RepairStarted:
 		var d event.RepairData
@@ -1080,7 +1206,7 @@ func (m *Model) applyEvent(e event.Event) {
 			m.internal("model request " + d.Model)
 		}
 		m.liveWorking = true
-		m.setTurnRoute(m.workingLine())
+		m.setTurnRoute(m.workingLine(), true)
 	case event.ModelFailed:
 		var d event.ModelFailedData
 		decode(e, &d)
@@ -1095,10 +1221,17 @@ func (m *Model) applyEvent(e event.Event) {
 		var d event.ToolRequestedData
 		decode(e, &d)
 		m.internal("tool " + d.Tool + " [" + d.Risk + "]")
+		m.addToolRow(&toolRow{Tool: d.Tool, Label: toolCallLabel(d)})
+	case event.ToolCompleted:
+		var d event.ToolFinishedData
+		decode(e, &d)
+		m.finishTool(d.Tool, d.Status, d.Output, d.Error)
 	case event.ToolFailed:
 		var d event.ToolFailedData
 		decode(e, &d)
-		m.chat(chatError, "tool failed "+d.Tool+": "+truncate(d.Error, 160))
+		if !m.finishTool(d.Tool, "failed", d.Output, d.Error) {
+			m.chat(chatError, "tool failed "+d.Tool+": "+truncate(d.Error, 160))
+		}
 	case event.EvaluationComplete:
 		var d event.EvaluationCompletedData
 		decode(e, &d)
@@ -1180,9 +1313,10 @@ func (m *Model) addAnswer(text string) {
 }
 
 // setTurnRoute keeps at most one route line for the current turn: it updates
-// the line in place, removes it when text is empty, and inserts it before an
-// answer that is already present.
-func (m *Model) setTurnRoute(text string) {
+// the line in place (and whether it is the live spinner or the past-tense
+// summary), removes it when text is empty, and inserts it before an answer
+// that is already present.
+func (m *Model) setTurnRoute(text string, working bool) {
 	has := m.turnRouteIdx >= 0 && m.turnRouteIdx < len(m.conversation) && m.conversation[m.turnRouteIdx].Kind == chatRoute
 	if text == "" {
 		if has {
@@ -1193,6 +1327,7 @@ func (m *Model) setTurnRoute(text string) {
 	}
 	if has {
 		m.conversation[m.turnRouteIdx].Text = text
+		m.conversation[m.turnRouteIdx].Working = working
 		return
 	}
 	at := len(m.conversation)
@@ -1201,39 +1336,42 @@ func (m *Model) setTurnRoute(text string) {
 	}
 	m.conversation = append(m.conversation, chatLine{})
 	copy(m.conversation[at+1:], m.conversation[at:])
-	m.conversation[at] = chatLine{Kind: chatRoute, Text: text}
+	m.conversation[at] = chatLine{Kind: chatRoute, Text: text, Working: working}
 	m.turnRouteIdx = at
 }
 
-// workingLine is the dim marker shown while a turn is running, with the
-// provider as soon as the stream names it.
-func (m *Model) workingLine() string {
-	model := m.lastModel
-	if model == "" {
-		model = m.previewModel
+var gerunds = []string{"Pondering", "Scheming", "Noodling", "Tinkering", "Percolating", "Ruminating"}
+
+func gerundFor(turn int) string {
+	if turn < 0 {
+		return gerunds[0]
 	}
-	if model == "" {
-		model = m.cfg.Models.Default
-	}
-	line := m.spinner() + " working… " + model
-	if m.liveProvider != "" {
-		line += " via " + m.liveProvider
-	}
-	return line
+	return gerunds[turn%len(gerunds)]
 }
 
-// finalRouteLine is the one dim line between the prompt and the answer:
-// model, provider, strategy and how long the reply took.
-func (m *Model) finalRouteLine(d event.ModelRespondedData) string {
-	line := "✻ " + d.Model
-	if d.Provider != "" {
-		line += " via " + d.Provider
+// workingLine is the one accent spinner row shown while the turn runs:
+// a whimsical gerund and a dim detail with the clock, plus measured tokens
+// once any call has reported them.
+func (m *Model) workingLine() string {
+	gerund := m.gerund
+	if gerund == "" {
+		gerund = gerunds[0]
 	}
-	if d.Strategy != "" {
-		line += " · " + d.Strategy
+	head := m.spinner() + " " + gerund + "…"
+	detail := "(esc to interrupt · " + formatWorkDuration(m.turnDuration(0))
+	if total := m.turnTokensIn + m.turnTokensOut; total > 0 {
+		detail += " · " + formatTokens(total) + " tokens"
 	}
-	if t := formatElapsed(m.turnDuration(d.Latency)); t != "" {
-		line += " · " + t
+	detail += ")"
+	return head + " " + detail
+}
+
+// summaryLine is the past-tense line that takes the spinner's place when the
+// turn ends: elapsed time and the measured tokens.
+func (m *Model) summaryLine() string {
+	line := "✻ Worked for " + formatWorkDuration(m.turnDuration(0))
+	if m.turnTokensIn > 0 || m.turnTokensOut > 0 {
+		line += " · " + formatTokens(m.turnTokensIn) + " in · " + formatTokens(m.turnTokensOut) + " out"
 	}
 	return line
 }
@@ -1250,26 +1388,71 @@ func (m *Model) turnDuration(latency time.Duration) time.Duration {
 	return 0
 }
 
-func formatElapsed(d time.Duration) string {
-	if d <= 0 {
-		return ""
+// formatWorkDuration prints a turn duration in whole seconds: "38s", or
+// "1m05s" past a minute.
+func formatWorkDuration(d time.Duration) string {
+	secs := int(d.Seconds())
+	if secs < 0 {
+		secs = 0
 	}
-	if d < time.Minute {
-		return fmt.Sprintf("%.1fs", d.Seconds())
+	if secs < 60 {
+		return fmt.Sprintf("%ds", secs)
 	}
-	if d < time.Hour {
-		return fmt.Sprintf("%dm%02ds", int(d.Minutes()), int(d.Seconds())%60)
+	if secs < 3600 {
+		return fmt.Sprintf("%dm%02ds", secs/60, secs%60)
 	}
-	return fmt.Sprintf("%dh%02dm", int(d.Hours()), int(d.Minutes())%60)
+	return fmt.Sprintf("%dh%02dm", secs/3600, (secs%3600)/60)
 }
 
-// stopWorking ends the working marker. A final route line stays: it is set
-// only after liveWorking is cleared.
+// stopWorking ends the working marker. The spinner row becomes the past-tense
+// summary in the same place, so the route line is printed once.
 func (m *Model) stopWorking() {
 	if m.liveWorking {
 		m.liveWorking = false
-		m.setTurnRoute("")
+		m.setTurnRoute(m.summaryLine(), false)
 	}
+}
+
+// addToolRow appends one tool call to the transcript, keeping the same cap
+// as chat lines.
+func (m *Model) addToolRow(row *toolRow) {
+	m.appendLine(chatLine{Kind: chatTool, Tool: row})
+}
+
+// finishTool attaches a result to the pending call with that tool name.
+// It reports whether a pending row was found.
+func (m *Model) finishTool(name, status, output, errText string) bool {
+	if status == "" {
+		status = "completed"
+	}
+	for i := len(m.conversation) - 1; i >= 0; i-- {
+		c := &m.conversation[i]
+		if c.Kind != chatTool || c.Tool == nil {
+			continue
+		}
+		if c.Tool.Tool != name || c.Tool.Status != "" {
+			continue
+		}
+		c.Tool.Status = status
+		c.Tool.Output = output
+		c.Tool.Err = errText
+		return true
+	}
+	return false
+}
+
+// hasCollapsibleTools reports whether any tool result has extra lines folded
+// behind the ctrl+o hint.
+func (m *Model) hasCollapsibleTools() bool {
+	for _, c := range m.conversation {
+		if c.Kind != chatTool || c.Tool == nil {
+			continue
+		}
+		if toolOutputLines(c.Tool) > 1 {
+			return true
+		}
+	}
+	return false
 }
 
 // replyLine is one reply as verbose mode shows it: the model, the route the
@@ -1311,12 +1494,21 @@ func (m *Model) chat(k chatKind, text string) {
 	if text == "" {
 		return
 	}
-	m.conversation = append(m.conversation, chatLine{Kind: k, Text: text, Time: time.Now().Format("15:04:05")})
+	m.appendLine(chatLine{Kind: k, Text: text, Time: time.Now().Format("15:04:05")})
+}
+
+// appendLine adds a transcript line and keeps the rolling cap, keeping the
+// turn's route index pointing at its row.
+func (m *Model) appendLine(l chatLine) {
+	m.conversation = append(m.conversation, l)
 	if len(m.conversation) > 400 {
 		cut := len(m.conversation) - 400
 		m.conversation = m.conversation[cut:]
 		if m.turnRouteIdx >= 0 {
 			m.turnRouteIdx -= cut
+			if m.turnRouteIdx < 0 {
+				m.turnRouteIdx = -1
+			}
 		}
 	}
 }

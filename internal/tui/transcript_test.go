@@ -112,24 +112,25 @@ func TestDefaultTranscriptHidesInternalLines(t *testing.T) {
 	}
 }
 
-// Between the prompt and the answer there is at most one dim route line:
-// model, provider, strategy and time. Token counts are not in it.
+// Between the prompt and the answer there is at most one route row: the
+// past-tense summary with the elapsed time and readable token counts.
 func TestProviderLineFormat(t *testing.T) {
 	m := turnModel(t, 120, 24)
+	m = applyEvents(t, m, &event.TaskCreatedData{Prompt: "hi"})
+	m.turnStart = time.Now().Add(-38*time.Second - 200*time.Millisecond)
 	m = applyEvents(t, m,
-		&event.TaskCreatedData{Prompt: "hi"},
 		&event.ModelRespondedData{Model: "auto/best-coding", Provider: "aion", Strategy: "auto", TokensIn: 1542, TokensOut: 79, Latency: 1600 * time.Millisecond},
 	)
-	frame := m.View()
-	const want = "✻ auto/best-coding via aion · auto · 1.6s"
-	if !strings.Contains(frame, want) {
-		t.Fatalf("the route line %q is missing:\n%s", want, frame)
+	plainFrame := plain(m.View())
+	const want = "✻ Worked for 38s · 1.5k in · 79 out"
+	if !strings.Contains(plainFrame, want) {
+		t.Fatalf("the summary line %q is missing:\n%s", want, plainFrame)
 	}
-	if n := strings.Count(frame, "✻"); n != 1 {
-		t.Fatalf("the route line appears %d times, want 1:\n%s", n, frame)
+	if n := strings.Count(plainFrame, "✻"); n != 1 {
+		t.Fatalf("the route row appears %d times, want 1:\n%s", n, plainFrame)
 	}
-	if strings.Contains(flatten(frame), "1542") || strings.Contains(frame, " tok") {
-		t.Fatalf("token counts belong behind verbose, not on the route line:\n%s", frame)
+	if strings.Contains(plainFrame, "1542") || strings.Contains(plainFrame, " tok") {
+		t.Fatalf("token counts are not in readable form:\n%s", plainFrame)
 	}
 }
 
@@ -158,7 +159,7 @@ func TestVerboseShowsInternalLinesWithReadableTokens(t *testing.T) {
 	}
 }
 
-// The status bar shows the quota only when it has real numbers, in words a
+// The status row shows the quota only when it has real numbers, in words a
 // person can read: chat 0/200 · credits unlimited. An item with no value
 // (0/0, or "available 0/0") is left out.
 func TestStatusBarQuotaHasNoZeroOverZero(t *testing.T) {
@@ -166,63 +167,68 @@ func TestStatusBarQuotaHasNoZeroOverZero(t *testing.T) {
 	m.width, m.height = 120, 24
 
 	m2, _ := update(t, m, usageMsg{Line: "quota available 0/0 · ai_credits unlimited"})
-	status := strings.TrimRight(lastFrameLine(m2.View()), " ")
+	status := statusRow(m2.View())
 	if strings.Contains(status, "0/0") || strings.Contains(status, "quota available") {
-		t.Fatalf("the status bar shows a broken number: %q", status)
+		t.Fatalf("the status row shows a broken number: %q", status)
 	}
 	if strings.Contains(status, "ai_credits") {
-		t.Fatalf("the status bar still uses the gateway's internal name: %q", status)
+		t.Fatalf("the status row still uses the gateway's internal name: %q", status)
 	}
 	if !strings.Contains(status, "credits unlimited") {
-		t.Fatalf("the status bar dropped the real quota item: %q", status)
+		t.Fatalf("the status row dropped the real quota item: %q", status)
 	}
 
 	m3, _ := update(t, m, usageMsg{Line: "quota chat 0/200 · ai_credits unlimited"})
-	status = strings.TrimRight(lastFrameLine(m3.View()), " ")
+	status = statusRow(m3.View())
 	for _, want := range []string{"chat 0/200", "credits unlimited"} {
 		if !strings.Contains(status, want) {
-			t.Errorf("status bar does not show %q: %q", want, status)
+			t.Errorf("status row does not show %q: %q", want, status)
 		}
 	}
 	if strings.Contains(status, "ai_credits") || strings.Contains(status, "quota chat") {
-		t.Errorf("status bar does not use the clean quota words: %q", status)
+		t.Errorf("status row does not use the clean quota words: %q", status)
 	}
 
 	m4, _ := update(t, m, usageMsg{Line: "quota available 0/0"})
-	status = strings.TrimRight(lastFrameLine(m4.View()), " ")
+	status = statusRow(m4.View())
 	if strings.Contains(status, "0/0") || strings.Contains(status, "available") || strings.Contains(status, "quota") {
 		t.Errorf("an empty quota was not omitted: %q", status)
 	}
 }
 
-// While the reply is streaming, the transcript shows a working marker and the
-// provider as it arrives; then the final route line replaces it.
+// While the reply is streaming, the transcript shows the spinner row and the
+// streamed text; then the past-tense summary replaces the spinner in place.
 func TestStreamingShowsWorkingMarkerThenFinalLine(t *testing.T) {
 	m := turnModel(t, 100, 24)
 	m = applyEvents(t, m, &event.TaskCreatedData{Prompt: "hi"})
 	m = applyEvents(t, m, &event.ModelRequestedData{Model: "auto/best-coding"})
 	m = applyEvents(t, m, &event.ModelDeltaData{Model: "auto/best-coding", Provider: "aion", Text: "half a reply", Chars: 12})
-	frame := m.View()
-	if !strings.Contains(frame, "working") {
-		t.Fatalf("no working marker while streaming:\n%s", frame)
+	plainFrame := plain(m.View())
+	if !strings.Contains(plainFrame, "Pondering…") {
+		t.Fatalf("no whimsical spinner row while streaming:\n%s", plainFrame)
 	}
-	if !strings.Contains(frame, "auto/best-coding") || !strings.Contains(frame, "via aion") {
-		t.Fatalf("the working marker does not name the model and provider:\n%s", frame)
+	if !strings.Contains(plainFrame, "(esc to interrupt · ") {
+		t.Fatalf("the spinner row has no interrupt hint and clock:\n%s", plainFrame)
 	}
-	if strings.Contains(frame, "result") {
-		t.Fatalf("a partial result line is on screen while streaming:\n%s", frame)
+	if !strings.Contains(plainFrame, "auto/best-coding") || !strings.Contains(plainFrame, "via aion") {
+		t.Fatalf("the status row does not name the model and provider:\n%s", plainFrame)
 	}
-	if !strings.Contains(frame, "half a reply") {
-		t.Fatalf("the streamed text is not on screen:\n%s", frame)
+	if strings.Contains(plainFrame, "result") {
+		t.Fatalf("a partial result tag is on screen while streaming:\n%s", plainFrame)
+	}
+	if !strings.Contains(plainFrame, "half a reply") {
+		t.Fatalf("the streamed text is not on screen:\n%s", plainFrame)
 	}
 
 	m = applyEvents(t, m, &event.ModelRespondedData{Model: "auto/best-coding", Provider: "aion", Strategy: "auto", Latency: 900 * time.Millisecond})
-	frame = m.View()
-	if strings.Contains(frame, "working") {
-		t.Fatalf("the working marker outlived the reply:\n%s", frame)
+	plainFrame = plain(m.View())
+	if strings.Contains(plainFrame, "esc to interrupt") {
+		t.Fatalf("the spinner row outlived the reply:\n%s", plainFrame)
 	}
-	const want = "✻ auto/best-coding via aion · auto · 0.9s"
-	if !strings.Contains(frame, want) {
-		t.Fatalf("the final route line %q is missing:\n%s", want, frame)
+	if !strings.Contains(plainFrame, "✻ Worked for ") {
+		t.Fatalf("the past-tense summary line is missing:\n%s", plainFrame)
+	}
+	if n := strings.Count(plainFrame, "Worked for"); n != 1 {
+		t.Fatalf("the summary appears %d times, want 1:\n%s", n, plainFrame)
 	}
 }

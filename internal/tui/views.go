@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -14,23 +15,24 @@ import (
 	"omniharness/internal/version"
 )
 
-var (
-	pAccent = lipgloss.Color("#5EA5FF")
-	pOK     = lipgloss.Color("#3DDC84")
-	pErr    = lipgloss.Color("#FF6B6B")
-	pWarn   = lipgloss.Color("#FFB020")
-	pMuted  = lipgloss.Color("#8A93A3")
-)
+// spinnerFrames is the ping-pong animation of the working row.
+var spinnerFrames = []string{"✻", "✳", "✶", "✢", "·"}
 
-var spinnerFrames = []string{"|", "/", "-", "\\"}
-
-const (
-	screenMargin = 2
-	inputBoxMax  = 76
-)
+// pingPong walks the spinner frames forward and back so the glyph pulses.
+var pingPong = []int{0, 1, 2, 3, 4, 3, 2, 1}
 
 func (m *Model) spinner() string {
-	return spinnerFrames[m.frame%len(spinnerFrames)]
+	idx := pingPong[m.frame%len(pingPong)]
+	return spinnerFrames[idx]
+}
+
+// assistantBullet is the transcript bullet: the plain bullet on Windows
+// terminals, the record glyph elsewhere.
+func assistantBullet() string {
+	if runtime.GOOS == "windows" {
+		return "●"
+	}
+	return "⏺"
 }
 
 func last4(s string) string {
@@ -40,9 +42,30 @@ func last4(s string) string {
 	return s[len(s)-4:]
 }
 
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func (m *Model) frameWidth() int {
+	if m.width > 0 {
+		return m.width
+	}
+	return 100
+}
+
+func (m *Model) frameHeight() int {
+	if m.height > 0 {
+		return m.height
+	}
+	return 24
+}
+
 // View renders the full screen. Every line is exactly the terminal's width
 // and the frame has exactly the terminal's height, so nothing wraps and the
-// status bar always sits on the last row.
+// composer always sits on the last rows.
 func (m *Model) View() string {
 	if m.width == 0 {
 		m.width = 100
@@ -63,49 +86,45 @@ func (m *Model) View() string {
 }
 
 // home reports whether the home screen is showing: no task has been run yet
-// in this view, so the welcome block takes the place of the transcript.
+// in this view, so the welcome banner takes the place of the transcript.
 func (m *Model) home() bool {
 	return len(m.conversation) == 0 && m.previewText == "" && !m.running
 }
 
-// renderBase composes the body, the prompt box, the hint and the status bar.
+// renderBase composes the body and the bottom chrome: slash menu, status row,
+// the composer rules, the prompt row and the hint row.
 func (m *Model) renderBase() string {
-	footer := strings.Split(m.renderFooter(), "\n")
-	avail := m.height - len(footer)
+	w, h := m.frameWidth(), m.frameHeight()
+	footer := m.footerLines()
+	avail := h - len(footer)
 	if avail < 0 {
 		// A terminal shorter than the bottom chrome: keep the last lines.
 		footer = footer[len(footer)+avail:]
 		avail = 0
 	}
-	spacer := 0
-	if avail >= 4 {
-		spacer = 1
-		avail--
-	}
-	bodyH := avail
 
 	var body []string
-	if bodyH > 0 {
+	if avail > 0 {
 		if m.home() {
-			body = m.welcomeLines()
+			body = m.bannerLines()
+			if len(body)+1 <= avail {
+				body = append([]string{""}, body...)
+			}
 		} else {
 			body = m.chatLines()
 		}
 	}
-	if len(body) > bodyH {
-		body = body[len(body)-bodyH:]
+	if len(body) > avail {
+		body = body[len(body)-avail:]
 	}
 
-	lines := make([]string, 0, m.height)
+	lines := make([]string, 0, h)
 	lines = append(lines, body...)
-	for len(lines) < bodyH {
-		lines = append(lines, "")
-	}
-	if spacer == 1 {
+	for len(lines) < avail {
 		lines = append(lines, "")
 	}
 	lines = append(lines, footer...)
-	return fitFrame(lines, m.width, m.height)
+	return fitFrame(lines, w, h)
 }
 
 // fitFrame clips each line to the width and makes the frame exactly height
@@ -176,7 +195,7 @@ func spaces(n int) string {
 	return strings.Repeat(" ", n)
 }
 
-// workspaceDir is the folder the welcome line names: the configured
+// workspaceDir is the folder the welcome banner names: the configured
 // workspace root, or the folder the harness was started in.
 func (m *Model) workspaceDir() string {
 	dir := m.cfg.Policy.WorkspaceRoot
@@ -200,55 +219,111 @@ func (m *Model) workspaceDir() string {
 	return strings.ReplaceAll(dir, "\\", "/")
 }
 
-// welcomeLines is the home screen's welcome block: a two-line mark, the name
-// and the version, then one dim line with the folder, the model and the
-// gateway. Left-aligned with a margin, never full-bleed.
-func (m *Model) welcomeLines() []string {
-	margin := screenMargin
-	markStyle := m.styles.accent
-	nameStyle := lipgloss.NewStyle().Bold(true)
-	dim := m.styles.muted
-
-	line1 := spaces(margin) + markStyle.Render("█▀█ █ █") + "  " +
-		nameStyle.Render("omniharness") + "  " + dim.Render(version.Short())
-	line2 := spaces(margin) + markStyle.Render("█▄█ █▀█")
-
-	folder := m.workspaceDir()
-	model := m.cfg.Models.Default
-	endpoint := m.cfg.OmniRoute.Endpoint
-	avail := m.width - margin
-
-	tailParts := make([]string, 0, 2)
-	if model != "" {
-		tailParts = append(tailParts, model)
-	}
-	if endpoint != "" {
-		tailParts = append(tailParts, endpoint)
-	}
-	tail := strings.Join(tailParts, " · ")
-
-	var meta string
-	switch {
-	case folder == "":
-		meta = tail
-	case tail == "":
-		meta = clipLine(folder, avail)
-	case lipgloss.Width(folder)+3+lipgloss.Width(tail) <= avail:
-		meta = folder + " · " + tail
-	default:
-		budget := avail - 3 - lipgloss.Width(tail)
-		if budget < 8 {
-			meta = clipLine(folder+" · "+tail, avail)
-		} else {
-			meta = clipLine(folder, budget) + " · " + tail
-			if lipgloss.Width(meta) > avail {
-				meta = clipLine(meta, avail)
+// billingPlan is the short billing/plan phrase the banner and status line
+// show: the gateway's quota headroom in words, or which key is paying.
+func (m *Model) billingPlan() string {
+	if q := statusQuota(m.quotaLine); q != "" {
+		parts := strings.Split(q, " · ")
+		for i := len(parts) - 1; i >= 0; i-- {
+			if !strings.Contains(parts[i], "/") {
+				return parts[i]
 			}
 		}
+		return q
 	}
-	metaLine := spaces(margin) + dim.Render(meta)
+	if m.cfg.OmniRoute.APIKey != "" {
+		return "API key billing"
+	}
+	return "no API key"
+}
 
-	return []string{line1, line2, "", metaLine}
+// bannerLines is the welcome banner: a full-width rounded box with the title
+// embedded in the top border, split by a dim │ into an identity pane and a
+// tips pane.
+func (m *Model) bannerLines() []string {
+	w := m.frameWidth()
+	titleText := "omniharness " + version.Short()
+	dashes := w - 7 - lipgloss.Width(titleText)
+	if dashes < 1 {
+		avail := w - 8
+		if avail < 1 {
+			avail = 1
+		}
+		titleText = clipLine(titleText, avail)
+		dashes = w - 7 - lipgloss.Width(titleText)
+		if dashes < 0 {
+			dashes = 0
+		}
+	}
+	border := func(s string) string { return m.styles.subtle.Render(s) }
+	top := border("╭─── ") + m.styles.accent.Render(titleText) + border(" "+strings.Repeat("─", dashes)+"╮")
+	bottomW := w - 2
+	if bottomW < 1 {
+		bottomW = 1
+	}
+	bottom := border("╰" + strings.Repeat("─", bottomW) + "╯")
+
+	inner := w - 7
+	if inner < 8 {
+		inner = 8
+	}
+	leftW := inner * 2 / 5
+	if leftW < 8 {
+		leftW = 8
+	}
+	rightW := inner - leftW
+	if rightW < 8 {
+		rightW = 8
+	}
+
+	model := m.cfg.Models.Default
+	if model == "" {
+		model = "no model"
+	}
+	bold := lipgloss.NewStyle().Bold(true)
+	left := []string{
+		m.styles.accent.Render("█▀█ █ █") + " " + bold.Render(clipLine("omniharness", maxInt(1, leftW-8))),
+		m.styles.accent.Render("█▄█ █▀█") + " " + m.styles.muted.Render(clipLine("agent harness", maxInt(1, leftW-8))),
+		"",
+		bold.Render(clipLine(model, leftW)),
+		m.styles.muted.Render(clipLine(m.billingPlan(), leftW)),
+	}
+	if folder := m.workspaceDir(); folder != "" {
+		left = append(left, m.styles.muted.Render(clipLine(folder, leftW)))
+	}
+
+	right := []string{
+		bold.Render(clipLine("Tips for getting started", rightW)),
+		m.styles.muted.Render(clipLine("  Ctrl+O picks a model", rightW)),
+		m.styles.muted.Render(clipLine("  / for commands", rightW)),
+		m.styles.muted.Render(clipLine("  ? for keyboard shortcuts", rightW)),
+		"",
+		bold.Render(clipLine("What's new", rightW)),
+		m.styles.muted.Render(clipLine("  · full-width banner and composer", rightW)),
+		m.styles.muted.Render(clipLine("  · slash commands menu", rightW)),
+		m.styles.muted.Render(clipLine("  · truecolor theme, 16-colour fallback", rightW)),
+	}
+
+	rows := len(left)
+	if len(right) > rows {
+		rows = len(right)
+	}
+	lines := make([]string, 0, rows+2)
+	lines = append(lines, top)
+	for i := 0; i < rows; i++ {
+		l, r := "", ""
+		if i < len(left) {
+			l = left[i]
+		}
+		if i < len(right) {
+			r = right[i]
+		}
+		l = padToWidth(clipStyled(l, leftW), leftW)
+		r = padToWidth(clipStyled(r, rightW), rightW)
+		lines = append(lines, border("│")+" "+l+" "+border("│")+" "+r+" "+border("│"))
+	}
+	lines = append(lines, bottom)
+	return lines
 }
 
 // wrapPlain splits plain text into lines no wider than max columns. Long
@@ -320,163 +395,216 @@ func cutPlain(s string, max int) (string, string) {
 	return string(runes[:n]), string(runes[n:])
 }
 
-// chatLines renders the transcript without timestamps: those belong to a log
-// view, not to the conversation or the prompt. The answer is plain text lined
-// up with the prompt's caret; the route line above it is the only dim line,
-// and diagnostic lines appear only in verbose mode.
+// splitGlyph separates the leading spinner glyph from the rest of a route
+// row.
+func splitGlyph(s string) (string, string) {
+	s = strings.TrimLeft(s, " ")
+	if s == "" {
+		return "", ""
+	}
+	runes := []rune(s)
+	return string(runes[0]), strings.TrimLeft(string(runes[1:]), " ")
+}
+
+// chatLines renders the transcript: dim > gutters for the user, an accent
+// bullet with a hanging indent for the assistant and tool calls, tool results
+// hanging below with the ⎿ connector, and one working/summary row per turn.
 func (m *Model) chatLines() []string {
-	margin := screenMargin
-	inner := m.width - margin
-	if inner < 8 {
-		inner = 8
+	width := m.frameWidth()
+	if width < 4 {
+		width = 4
 	}
 	var out []string
 	for _, c := range m.conversation {
 		switch c.Kind {
 		case chatUser:
-			for i, l := range wrapPlain(c.Text, inner-2) {
-				if i == 0 {
-					out = append(out, spaces(margin)+m.styles.accent.Render("> ")+l)
-				} else {
-					out = append(out, spaces(margin+2)+l)
-				}
-			}
+			out = append(out, m.userLines(c.Text, width)...)
 		case chatRoute:
-			for _, l := range wrapPlain(c.Text, inner) {
-				out = append(out, spaces(margin)+m.styles.muted.Render(l))
-			}
+			out = append(out, m.routeLines(c, width)...)
 		case chatResult:
-			// The answer is plain text, lined up with the prompt's caret.
-			for _, l := range wrapPlain(c.Text, inner-2) {
-				out = append(out, spaces(margin+2)+l)
+			out = append(out, m.answerLines(c.Text, width)...)
+		case chatTool:
+			if c.Tool != nil {
+				out = append(out, m.toolLines(c.Tool, width)...)
 			}
 		case chatError:
-			const label = "error"
-			for i, l := range wrapPlain(c.Text, inner-len(label)-2) {
-				if i == 0 {
-					out = append(out, spaces(margin)+m.styles.err.Render(label+"  ")+l)
-				} else {
-					out = append(out, spaces(margin+len(label)+2)+l)
-				}
-			}
+			out = append(out, m.errorLines(c.Text, width)...)
 		default:
-			for _, l := range wrapPlain(c.Text, inner) {
-				out = append(out, spaces(margin)+m.styles.muted.Render(l))
+			for _, l := range wrapPlain(c.Text, width) {
+				out = append(out, m.styles.muted.Render(l))
 			}
 		}
 	}
 
-	// A reply being written. The text arrives plain and lined up with the
-	// answer; the working marker above it names the model and provider.
+	// A reply being written: the streamed text arrives under the bullet with
+	// a cursor, and the working row above it names no route twice.
 	if m.previewText != "" {
 		preview := []rune(m.previewText)
 		if len(preview) > 300 {
 			preview = preview[len(preview)-300:]
 		}
-		for _, l := range wrapPlain(string(preview)+"▌", inner-2) {
-			out = append(out, spaces(margin+2)+l)
+		out = append(out, m.answerLines(string(preview)+"▌", width)...)
+	}
+	return out
+}
+
+func (m *Model) userLines(text string, width int) []string {
+	wrapped := wrapPlain(text, maxInt(1, width-2))
+	out := make([]string, 0, len(wrapped))
+	for i, l := range wrapped {
+		if i == 0 {
+			out = append(out, m.styles.muted.Render("> ")+l)
+		} else {
+			out = append(out, "  "+l)
 		}
 	}
 	return out
 }
 
-// inputBoxWidth is the prompt box's set width: up to 76 columns, always at
-// least 4 columns narrower than the terminal so it can centre.
-func (m *Model) inputBoxWidth() int {
-	w := m.width - 4
-	if w > inputBoxMax {
-		w = inputBoxMax
+// answerLines renders assistant text with the accent bullet and a two-column
+// hanging indent under the text.
+func (m *Model) answerLines(text string, width int) []string {
+	wrapped := wrapPlain(text, maxInt(1, width-2))
+	out := make([]string, 0, len(wrapped))
+	b := assistantBullet()
+	for i, l := range wrapped {
+		if i == 0 {
+			out = append(out, m.styles.accent.Render(b)+" "+l)
+		} else if l == "" {
+			out = append(out, "")
+		} else {
+			out = append(out, "  "+l)
+		}
 	}
-	if w < 8 {
-		w = m.width
-	}
-	if w < 4 {
-		w = 4
-	}
-	return w
+	return out
 }
 
-// renderInputBox draws the prompt inside a rounded thin border, centred on
-// the screen. The prompt line is the only focused thing, so its border and
-// its prompt take the accent colour.
-func (m *Model) renderInputBox() string {
-	boxW := m.inputBoxWidth()
-	innerW := boxW - 4
-	if innerW < 1 {
-		innerW = 1
+// routeLines draws the turn's single route row: the accent spinner and gerund
+// with a dim detail while working, or the past-tense summary once finished.
+func (m *Model) routeLines(c chatLine, width int) []string {
+	glyph, rest := splitGlyph(c.Text)
+	if glyph == "" {
+		glyph = "✻"
 	}
-	borderStyle := m.styles.muted
-	if m.inputFocused && m.approval == nil {
-		borderStyle = m.styles.accent
+	if c.Working {
+		head, detail := rest, ""
+		if i := strings.Index(rest, " ("); i >= 0 {
+			head, detail = rest[:i], rest[i+1:]
+		}
+		line := m.styles.accent.Render(glyph + " " + head)
+		if detail != "" {
+			line += " " + m.styles.muted.Render(detail)
+		}
+		return []string{clipStyled(line, width)}
 	}
-	if m.inputFocused {
-		m.input.PromptStyle = m.styles.accent
-	} else {
-		m.input.PromptStyle = m.styles.muted
-	}
-	m.input.PlaceholderStyle = m.styles.muted
-	m.input.Width = innerW - 2
-	if m.input.Width < 1 {
-		m.input.Width = 1
-	}
-
-	content := strings.ReplaceAll(m.input.View(), "\n", " ")
-	content = lipgloss.NewStyle().MaxWidth(innerW).Render(content)
-	content = padToWidth(content, innerW)
-
-	left := ""
-	if m.width > boxW {
-		left = spaces((m.width - boxW) / 2)
-	}
-	edge := borderStyle.Render
-	top := left + edge("╭"+strings.Repeat("─", boxW-2)+"╮")
-	mid := left + edge("│") + " " + content + " " + edge("│")
-	bottom := left + edge("╰"+strings.Repeat("─", boxW-2)+"╯")
-	return strings.Join([]string{top, mid, bottom}, "\n")
+	line := m.styles.accent.Render(glyph+" ") + m.styles.muted.Render(rest)
+	return []string{clipStyled(line, width)}
 }
 
-// hintText is the one hint line under the prompt box.
-func (m *Model) hintText() string {
-	switch {
-	case m.approval != nil:
-		return "approval required  ·  y approve  ·  n deny"
-	case m.keyInput, m.endpointInput:
-		return "enter to save  ·  esc to cancel"
-	default:
-		return "? for shortcuts  ·  / commands"
+// toolLines renders a tool call as ⏺ Bash(cmd) and its result below as
+//
+//	⎿  first line, with extra lines collapsed behind ctrl+o to expand.
+func (m *Model) toolLines(t *toolRow, width int) []string {
+	b := assistantBullet()
+	label := t.Label
+	if label == "" {
+		label = t.Tool
 	}
+	label = clipLine(label, maxInt(1, width-2))
+	out := []string{m.styles.accent.Render(b) + " " + label}
+
+	res := t.Output
+	if t.Status == "failed" && t.Err != "" {
+		res = t.Err
+	}
+	res = strings.ReplaceAll(res, "\r\n", "\n")
+	res = strings.ReplaceAll(res, "\r", "")
+	res = strings.TrimRight(res, "\n")
+	if res == "" {
+		return out
+	}
+	raw := strings.Split(res, "\n")
+	const prefixW = 5 // "  ⎿  "
+	first := raw[0]
+	if len(raw) > 1 && !m.toolsExpanded {
+		first += " (ctrl+o to expand)"
+	}
+	first = clipLine(first, maxInt(1, width-prefixW))
+	connector := m.styles.subtle.Render("  ⎿  ")
+	style := m.styles.base
+	if t.Status == "failed" {
+		style = m.styles.err
+	}
+	out = append(out, connector+style.Render(first))
+	if m.toolsExpanded && len(raw) > 1 {
+		for _, l := range raw[1:] {
+			if l == "" {
+				out = append(out, "")
+				continue
+			}
+			for _, wl := range wrapPlain(l, maxInt(1, width-prefixW)) {
+				out = append(out, spaces(prefixW)+wl)
+			}
+		}
+	}
+	return out
 }
 
-// renderHint centres the hint under the prompt box.
-func (m *Model) renderHint() string {
-	style := m.styles.muted
-	if m.approval != nil {
-		style = m.styles.warn
+func (m *Model) errorLines(text string, width int) []string {
+	const label = "error"
+	wrapped := wrapPlain(text, maxInt(1, width-len(label)-2))
+	out := make([]string, 0, len(wrapped))
+	for i, l := range wrapped {
+		if i == 0 {
+			out = append(out, m.styles.err.Render(label+"  ")+l)
+		} else {
+			out = append(out, spaces(len(label)+2)+l)
+		}
 	}
-	text := clipLine(m.hintText(), m.width)
-	boxW := m.inputBoxWidth()
-	inner := boxW - 4
-	if inner < 1 {
-		inner = 1
+	return out
+}
+
+// slashMenuLines draws the filtered command menu above the composer.
+func (m *Model) slashMenuLines() []string {
+	w := m.frameWidth()
+	entries := m.slashEntries()
+	if len(entries) == 0 {
+		return []string{clipStyled("  "+m.styles.muted.Render("no matching command"), w)}
 	}
-	pad := 0
-	if m.width > boxW {
-		pad = (m.width - boxW) / 2
+	sel := m.slashSel
+	if sel < 0 {
+		sel = 0
 	}
-	pad += 2
-	if w := lipgloss.Width(text); w < inner {
-		pad += (inner - w) / 2
+	if sel >= len(entries) {
+		sel = len(entries) - 1
 	}
-	if pad < 0 {
-		pad = 0
+	const maxShow = 8
+	start := 0
+	if sel >= maxShow {
+		start = sel - maxShow + 1
 	}
-	return clipStyled(spaces(pad)+style.Render(text), m.width)
+	end := start + maxShow
+	if end > len(entries) {
+		end = len(entries)
+	}
+	out := make([]string, 0, end-start)
+	for i := start; i < end; i++ {
+		e := entries[i]
+		var line string
+		if i == sel {
+			line = "  " + m.styles.accent.Render("❯ ") + m.styles.accent.Render(e.Name) + "  " + m.styles.muted.Render(e.Desc)
+		} else {
+			line = "    " + e.Name + "  " + m.styles.muted.Render(e.Desc)
+		}
+		out = append(out, clipStyled(line, w))
+	}
+	return out
 }
 
 type statusItem struct {
 	text string
-	// priority decides what drops off first when the bar is too narrow:
-	// lower values go first. The model and the key stay longest.
+	// priority decides what drops off first when the row is too narrow:
+	// lower values go first. The model and the quota headroom stay longest.
 	priority int
 }
 
@@ -511,28 +639,48 @@ func fitStatus(items []statusItem, maxW int) string {
 		if w <= maxW {
 			return s
 		}
-		idx := -1
-		widest := minItem
+		widestIdx, widestW := -1, 0
 		for i, it := range items {
 			if !active[i] {
 				continue
 			}
-			if iw := lipgloss.Width(it.text); iw > widest {
-				widest = iw
-				idx = i
+			if iw := lipgloss.Width(it.text); iw > widestW {
+				widestIdx, widestW = i, iw
 			}
 		}
-		if idx >= 0 {
+		// Drop a less important item before shortening the widest one, so
+		// a long quota stays whole while a route or key drops off first.
+		dropIdx := -1
+		best := 1 << 30
+		if widestIdx >= 0 {
+			widestPrio := items[widestIdx].priority
+			for i, it := range items {
+				if !active[i] || it.priority >= 100 || it.priority >= widestPrio {
+					continue
+				}
+				if it.priority < best {
+					best = it.priority
+					dropIdx = i
+				}
+			}
+		}
+		if dropIdx >= 0 {
+			active[dropIdx] = false
+			continue
+		}
+		if widestIdx >= 0 && widestW > minItem {
 			overflow := w - maxW
-			newW := lipgloss.Width(items[idx].text) - overflow
+			newW := widestW - overflow
 			if newW < minItem {
 				newW = minItem
 			}
-			items[idx].text = clipLine(items[idx].text, newW)
+			items[widestIdx].text = clipLine(items[widestIdx].text, newW)
 			continue
 		}
-		dropIdx := -1
-		best := 1 << 30
+		// Shortening the widest item alone cannot fit: drop the least
+		// important optional item left.
+		best = 1 << 30
+		dropIdx = -1
 		for i, it := range items {
 			if !active[i] || it.priority >= 100 {
 				continue
@@ -551,15 +699,16 @@ func fitStatus(items []statusItem, maxW int) string {
 	return clipLine(s, maxW)
 }
 
-// renderStatusBar is the one status line on the bottom row: model, route,
-// quota headroom and key, joined with a middle dot.
-func (m *Model) renderStatusBar() string {
+// renderStatusRow is the right-aligned line above the composer: the ● badge
+// with the model, then route, spend, quota headroom and key.
+func (m *Model) renderStatusRow() string {
+	w := m.frameWidth()
 	items := make([]statusItem, 0, 5)
 	model := m.cfg.Models.Default
 	if model == "" {
 		model = "no model"
 	}
-	items = append(items, statusItem{text: model, priority: 100})
+	items = append(items, statusItem{text: "● " + model, priority: 100})
 
 	route := ""
 	if m.lastProvider != "" {
@@ -574,21 +723,85 @@ func (m *Model) renderStatusBar() string {
 		items = append(items, statusItem{text: fmt.Sprintf("$%.3f", m.metrics.CostUSD), priority: 10})
 	}
 	if q := statusQuota(m.quotaLine); q != "" {
-		items = append(items, statusItem{text: q, priority: 30})
+		items = append(items, statusItem{text: q, priority: 40})
 	}
 	if m.cfg.OmniRoute.APIKey != "" {
-		items = append(items, statusItem{text: "key_" + last4(m.cfg.OmniRoute.APIKey), priority: 90})
+		items = append(items, statusItem{text: "key_" + last4(m.cfg.OmniRoute.APIKey), priority: 30})
 	} else {
-		items = append(items, statusItem{text: "no key", priority: 90})
+		items = append(items, statusItem{text: "no key", priority: 30})
 	}
-	maxW := m.width - 2
+	maxW := w - 1
 	if maxW < 1 {
 		maxW = 1
 	}
-	return " " + m.styles.muted.Render(fitStatus(items, maxW))
+	fitted := fitStatus(items, maxW)
+	var styled string
+	if strings.HasPrefix(fitted, "● ") {
+		styled = m.styles.accent.Render("●") + m.styles.muted.Render(fitted[len("●"):])
+	} else {
+		styled = m.styles.muted.Render(fitted)
+	}
+	pad := w - lipgloss.Width(styled)
+	if pad < 0 {
+		pad = 0
+	}
+	return clipStyled(spaces(pad)+styled, w)
 }
 
-// statusQuota turns the gateway's headroom line into words the status bar can
+// renderRule is one full-width composer rule.
+func (m *Model) renderRule() string {
+	w := m.frameWidth()
+	if w < 1 {
+		w = 1
+	}
+	return m.styles.rule.Render(strings.Repeat("─", w))
+}
+
+// renderComposerRow is the prompt between the two rules: ❯ and the input or
+// its dim placeholder.
+func (m *Model) renderComposerRow() string {
+	w := m.frameWidth()
+	m.input.Prompt = "❯ "
+	if m.inputFocused && m.approval == nil {
+		m.input.PromptStyle = m.styles.accent
+	} else {
+		m.input.PromptStyle = m.styles.muted
+	}
+	m.input.PlaceholderStyle = m.styles.muted
+	m.input.Width = w - 2
+	if m.input.Width < 1 {
+		m.input.Width = 1
+	}
+	content := strings.ReplaceAll(m.input.View(), "\n", " ")
+	return clipStyled(content, w)
+}
+
+// hintText is the dim key hint row under the composer.
+func (m *Model) hintText() string {
+	switch {
+	case m.approval != nil:
+		return "approval required  ·  y approve  ·  n deny"
+	case m.keyInput, m.endpointInput:
+		return "enter to save  ·  esc to cancel"
+	case m.hasCollapsibleTools():
+		return "? for shortcuts  ·  / commands  ·  ctrl+o expand"
+	default:
+		return "? for shortcuts  ·  / commands"
+	}
+}
+
+// renderHint draws the bottom row: key hints only, no status items.
+func (m *Model) renderHint() string {
+	w := m.frameWidth()
+	style := m.styles.muted
+	if m.approval != nil {
+		style = m.styles.warn
+	}
+	text := clipLine(m.hintText(), maxInt(1, w-1))
+	return " " + style.Render(text)
+}
+
+// statusQuota turns the gateway's headroom line into words the status row can
 // show: "quota chat 0/200 · ai_credits unlimited" becomes
 // "chat 0/200 · credits unlimited". A quota with no real numbers ("0/0", or a
 // value the gateway did not report) has no value and is left out.
@@ -645,10 +858,20 @@ func quotaRatioHasNoValue(ratio string) bool {
 	return af == 0 && bf == 0
 }
 
-// renderFooter is the bottom chrome: the prompt box, its hint line and the
-// status bar, one line each.
+// footerLines is the bottom chrome: the slash menu when open, then the
+// status row, the top rule, the prompt row, the bottom rule and the hint row.
+func (m *Model) footerLines() []string {
+	var lines []string
+	if m.slashOpen && m.inputFocused && !m.keyInput && !m.endpointInput {
+		lines = append(lines, m.slashMenuLines()...)
+	}
+	lines = append(lines, m.renderStatusRow(), m.renderRule(), m.renderComposerRow(), m.renderRule(), m.renderHint())
+	return lines
+}
+
+// renderFooter is the bottom chrome as text, one row per line.
 func (m *Model) renderFooter() string {
-	return strings.Join([]string{m.renderInputBox(), m.renderHint(), m.renderStatusBar()}, "\n")
+	return strings.Join(m.footerLines(), "\n")
 }
 
 // overlayWidth is the panel width. The model picker gets more room than the
@@ -690,8 +913,8 @@ func (m *Model) overlayHeight() int {
 	return h
 }
 
-// placeOverlay centres the overlay on the screen and keeps it inside the
-// terminal: a panel wider than the terminal is clipped, never wrapped.
+// placeOverlay centres the rounded panel on the screen and keeps it inside
+// the terminal: a panel wider than the terminal is clipped, never wrapped.
 func (m *Model) placeOverlay(base, overlay string) string {
 	wrapped := m.styles.border.Width(m.overlayWidth()).Render(overlay)
 
@@ -741,7 +964,7 @@ func (m *Model) renderBoot() string {
 	if !m.bootDone {
 		lines = append(lines, "", spaces(2)+m.styles.muted.Render(m.spinner()+" booting"))
 	}
-	return fitFrame(lines, m.width, m.height)
+	return fitFrame(lines, m.frameWidth(), m.frameHeight())
 }
 
 // renderOverlay renders the active overlay dialog.
@@ -759,11 +982,11 @@ func (m *Model) renderOverlay() string {
 	return ""
 }
 
-// renderSessionsOverlay shows the session list.
+// renderSessionsOverlay shows the session list with its hint row at the
+// bottom of the dialog.
 func (m *Model) renderSessionsOverlay() string {
 	var b strings.Builder
-	b.WriteString(m.styles.title.Render("sessions") + "\n")
-	b.WriteString(m.styles.muted.Render("up/down navigate  enter resume  esc close") + "\n\n")
+	b.WriteString(m.styles.title.Render("sessions") + "\n\n")
 
 	if len(m.sessions) == 0 {
 		b.WriteString(m.styles.muted.Render("no sessions yet"))
@@ -771,23 +994,25 @@ func (m *Model) renderSessionsOverlay() string {
 		for i, ss := range m.sessions {
 			marker := "  "
 			if i == m.selected {
-				marker = m.styles.accent.Render("> ")
+				marker = m.styles.accent.Render("❯ ")
 			}
 			fmt.Fprintf(&b, "%s%-9s %-40s %s\n", marker, ss.Status, truncate(ss.Title, 40),
 				ss.CreatedAt.Local().Format("2006-01-02 15:04"))
 		}
 	}
+	b.WriteString("\n" + m.styles.muted.Render("up/down navigate  enter resume  esc close"))
 	return b.String()
 }
 
-// renderHelpOverlay shows keyboard shortcuts.
+// renderHelpOverlay shows keyboard shortcuts with its hint row at the bottom.
 func (m *Model) renderHelpOverlay() string {
 	rows := [][2]string{
 		{"enter", "send message / focus input"},
 		{"i", "focus input"},
 		{"esc", "unfocus input / close overlay"},
+		{"/", "command menu (/help, /model, /sessions, /usage, /clear, /quit)"},
 		{"c", "cancel running task"},
-		{"Ctrl+O", "pick a model (presets, combos, catalog)"},
+		{"Ctrl+O", "expand tool output, or pick a model"},
 		{"Ctrl+A", "switch session"},
 		{"Ctrl+K", "set API key"},
 		{"Ctrl+E", "change endpoint"},

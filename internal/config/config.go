@@ -252,7 +252,7 @@ func Default() Config {
 		},
 		TUI: TUI{
 			Color:     true,
-			RefreshMS: 100,
+			RefreshMS: 120,
 		},
 		Benchmark: Benchmark{
 			Iterations: 3,

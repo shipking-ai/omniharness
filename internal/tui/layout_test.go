@@ -34,6 +34,17 @@ func lastFrameLine(frame string) string {
 	return lines[len(lines)-1]
 }
 
+// statusRow returns the trimmed status row above the composer: the line with
+// the ● badge.
+func statusRow(frame string) string {
+	for _, line := range plainLines(frame) {
+		if strings.Contains(line, "● ") {
+			return strings.TrimSpace(line)
+		}
+	}
+	return ""
+}
+
 func checkFrameFits(t *testing.T, frame string, w, h int) {
 	t.Helper()
 	lines := frameLines(frame)
@@ -48,138 +59,121 @@ func checkFrameFits(t *testing.T, frame string, w, h int) {
 }
 
 // Ordinary lines do not carry a wall-clock stamp. A timestamp is a log
-// artifact; on the welcome and the prompt it reads like a log file.
+// artifact; on the welcome banner and the prompt it reads like a log file.
 func TestHomeFrameHasNoTimestamps(t *testing.T) {
 	m := homeModel(t, 80, 24)
 	m.chat(chatHarness, "strategy: direct — one clear task")
 	frame := m.View()
 
 	stamp := regexp.MustCompile(`\b\d{2}:\d{2}:\d{2}\b`)
-	if stamp.MatchString(frame) {
+	if stamp.MatchString(plain(frame)) {
 		t.Fatalf("the frame stamped ordinary lines with a time:\n%s", frame)
 	}
 }
 
-// Welcome block: a two-line mark, the name and version, then one dim line
-// with the folder, the model and the gateway. Left aligned with a margin.
-func TestHomeFrameHasWelcomeBlock(t *testing.T) {
+// Welcome banner: a full-width rounded box with the title in the top border
+// and a tips pane beside the identity pane.
+func TestHomeFrameHasBanner(t *testing.T) {
 	m := homeModel(t, 100, 30)
 	frame := m.View()
+	lines := plainLines(frame)
 
 	for _, want := range []string{
-		"omniharness",
-		version.Short(),
-		"/work/project",
-		"auto/best-coding",
-		"http://127.0.0.1:20128",
+		"omniharness", version.Short(), "/work/project", "auto/best-coding",
+		"Tips for getting started", "What's new",
 	} {
-		if !strings.Contains(frame, want) {
-			t.Fatalf("welcome block does not show %q:\n%s", want, frame)
+		if !strings.Contains(strings.Join(lines, "\n"), want) {
+			t.Fatalf("the banner does not show %q:\n%s", want, frame)
 		}
 	}
-
+	top := findLine(lines, "╭─── omniharness")
+	if top < 0 {
+		t.Fatalf("no rounded banner with the embedded title:\n%s", frame)
+	}
+	if got := lipgloss.Width(strings.TrimRight(lines[top], " ")); got != 100 {
+		t.Errorf("banner top border is %d columns, want full width 100: %q", got, lines[top])
+	}
+	// The two-line mark lives inside the left pane of the box.
 	markLines := 0
-	for _, line := range frameLines(frame) {
+	for _, line := range lines[top:] {
 		if strings.Contains(line, "█") {
 			markLines++
-			if !strings.HasPrefix(line, "  ") {
-				t.Errorf("welcome mark has no left margin: %q", line)
+			if !strings.HasPrefix(line, "│") {
+				t.Errorf("banner mark is outside the left pane: %q", line)
 			}
 		}
 	}
 	if markLines != 2 {
-		t.Fatalf("welcome mark is %d lines, want a two-line mark:\n%s", markLines, frame)
-	}
-
-	// The folder, the model and the gateway share one line under the mark.
-	for _, line := range frameLines(frame) {
-		if strings.Contains(line, "/work/project") {
-			for _, want := range []string{"auto/best-coding", "http://127.0.0.1:20128"} {
-				if !strings.Contains(line, want) {
-					t.Errorf("the meta line %q does not also hold %q", line, want)
-				}
-			}
-		}
+		t.Errorf("banner mark is %d lines, want a two-line mark:\n%s", markLines, frame)
 	}
 }
 
-// The input is a real box: rounded border, the prompt inside it, placeholder
-// dim, one hint line under it. It has a set maximum width and centres.
-func TestHomeFrameHasInputBoxAndHint(t *testing.T) {
+// The composer is two full-width rules with ❯ and the placeholder between
+// them, the hint row underneath and the status row above.
+func TestHomeFrameHasComposerRulesAndHint(t *testing.T) {
 	for _, tc := range []struct {
-		width   int
-		maxBoxW int
-		height  int
+		width  int
+		height int
 	}{
-		{60, 60, 24},
-		{80, 76, 24},
-		{100, 76, 30},
-		{140, 76, 40},
+		{60, 24},
+		{80, 24},
+		{100, 30},
+		{140, 40},
 	} {
 		m := homeModel(t, tc.width, tc.height)
 		frame := m.View()
 		checkFrameFits(t, frame, tc.width, tc.height)
-		lines := frameLines(frame)
+		lines := plainLines(frame)
 
-		topIdx, bottomIdx, inputIdx, hintIdx := -1, -1, -1, -1
+		topIdx, bottomIdx, inputIdx, hintIdx, statusIdx := -1, -1, -1, -1, -1
 		for i, line := range lines {
 			trimmed := strings.TrimRight(line, " ")
-			if strings.Contains(trimmed, "╭") && strings.Contains(trimmed, "╮") {
-				topIdx = i
-				left := len(trimmed) - len(strings.TrimLeft(trimmed, " "))
-				bw := lipgloss.Width(strings.TrimLeft(trimmed, " "))
-				if bw > tc.maxBoxW {
-					t.Errorf("width %d: input box is %d columns, want at most %d", tc.width, bw, tc.maxBoxW)
-				}
-				right := tc.width - left - bw
-				if left == 0 || right < 0 || absInt(left-right) > 1 {
-					t.Errorf("width %d: input box is not centred: left=%d right=%d", tc.width, left, right)
+			if strings.Trim(trimmed, "─") == "" && lipgloss.Width(trimmed) == tc.width {
+				if topIdx < 0 {
+					topIdx = i
+				} else {
+					bottomIdx = i
 				}
 			}
-			if strings.Contains(trimmed, "╰") && strings.Contains(trimmed, "╯") {
-				bottomIdx = i
-			}
-			if strings.Contains(trimmed, "describe a task") {
+			if strings.Contains(line, "describe a task") {
 				inputIdx = i
-				if !strings.HasPrefix(strings.TrimLeft(trimmed, " "), "│") {
-					t.Errorf("width %d: the prompt is not inside the box: %q", tc.width, trimmed)
-				}
-				if !strings.HasSuffix(trimmed, "│") {
-					t.Errorf("width %d: the prompt line has no right border: %q", tc.width, trimmed)
-				}
-				if !strings.Contains(trimmed, "> ") {
-					t.Errorf("width %d: the prompt line has no prompt marker: %q", tc.width, trimmed)
-				}
 			}
 			if strings.Contains(line, "? for shortcuts") {
 				hintIdx = i
-				if !strings.Contains(line, "/ commands") {
-					t.Errorf("width %d: the hint line %q does not hold both hints", tc.width, line)
-				}
+			}
+			if strings.Contains(line, "● auto/best-coding") && statusIdx < 0 {
+				statusIdx = i
 			}
 		}
-		if topIdx < 0 || bottomIdx < 0 || inputIdx < 0 {
-			t.Fatalf("width %d: no input box with a prompt:\n%s", tc.width, frame)
-		}
-		if hintIdx < 0 {
-			t.Fatalf("width %d: no hint line under the input:\n%s", tc.width, frame)
+		if topIdx < 0 || bottomIdx < 0 || inputIdx < 0 || hintIdx < 0 || statusIdx < 0 {
+			t.Fatalf("width %d: missing composer rows (top=%d input=%d bottom=%d hint=%d status=%d):\n%s",
+				tc.width, topIdx, inputIdx, bottomIdx, hintIdx, statusIdx, frame)
 		}
 		if inputIdx != topIdx+1 || bottomIdx != topIdx+2 {
-			t.Errorf("width %d: box rows are not top=%d input=%d bottom=%d", tc.width, topIdx, inputIdx, bottomIdx)
+			t.Errorf("width %d: composer rows are not rule=%d input=%d rule=%d", tc.width, topIdx, inputIdx, bottomIdx)
+		}
+		if !strings.Contains(lines[inputIdx], "❯ ") {
+			t.Errorf("width %d: prompt row has no ❯: %q", tc.width, lines[inputIdx])
 		}
 		if hintIdx != bottomIdx+1 {
-			t.Errorf("width %d: hint is at row %d, want one under the box at row %d", tc.width, hintIdx, bottomIdx+1)
+			t.Errorf("width %d: hint is at row %d, want one under the bottom rule at row %d", tc.width, hintIdx, bottomIdx+1)
+		}
+		if !strings.Contains(lines[hintIdx], "/ commands") {
+			t.Errorf("width %d: hint row does not hold both hints: %q", tc.width, lines[hintIdx])
+		}
+		if statusIdx >= topIdx {
+			t.Errorf("width %d: status row at %d is not above the composer rule at %d", tc.width, statusIdx, topIdx)
 		}
 	}
 }
 
-// One status bar on the last row: model, route, quota headroom, key, joined
-// with a middle dot. It never wraps, and it shortens inside the width.
-func TestStatusBarIsOneLineOnTheLastRow(t *testing.T) {
+// One right-aligned status row above the composer: ● model, route, quota
+// headroom and key joined with a middle dot. The bottom row is hints only.
+func TestStatusRowAboveComposer(t *testing.T) {
 	for _, tc := range []struct {
 		width         int
 		height        int
-		wantFullQuota bool
+		wantFullRoute bool
 	}{
 		{60, 24, false},
 		{80, 24, true},
@@ -190,32 +184,38 @@ func TestStatusBarIsOneLineOnTheLastRow(t *testing.T) {
 		frame := m.View()
 		checkFrameFits(t, frame, tc.width, tc.height)
 
-		status := strings.TrimRight(lastFrameLine(frame), " ")
-		for _, want := range []string{"auto/best-coding", "via cursor", "key_c2b2"} {
-			if !strings.Contains(status, want) {
-				t.Errorf("width %d: status bar does not show %q: %q", tc.width, want, status)
+		status := statusRow(frame)
+		if status == "" {
+			t.Fatalf("width %d: no status row with the ● badge:\n%s", tc.width, frame)
+		}
+		if !strings.Contains(status, "auto/best-coding") {
+			t.Errorf("width %d: status row does not show the model: %q", tc.width, status)
+		}
+		if tc.wantFullRoute {
+			for _, want := range []string{"via cursor", "key_c2b2", "chat 0/200", "credits unlimited"} {
+				if !strings.Contains(status, want) {
+					t.Errorf("width %d: status row does not show %q: %q", tc.width, want, status)
+				}
 			}
+		} else if !strings.Contains(status, "credits unlimited") {
+			t.Errorf("width %d: the quota headroom dropped before optional items: %q", tc.width, status)
 		}
 		if !strings.Contains(status, " · ") {
 			t.Errorf("width %d: status items are not joined with a middle dot: %q", tc.width, status)
 		}
 		if strings.Contains(status, "ai_credits") || strings.Contains(status, "quota ") || strings.Contains(status, "0/0") {
-			t.Errorf("width %d: status bar uses the raw quota words: %q", tc.width, status)
+			t.Errorf("width %d: status row uses the raw quota words: %q", tc.width, status)
 		}
-		if tc.wantFullQuota {
-			for _, want := range []string{"chat 0/200", "credits unlimited"} {
-				if !strings.Contains(status, want) {
-					t.Errorf("width %d: status bar truncated a quota that fits (%q): %q", tc.width, want, status)
-				}
-			}
-		} else if !strings.Contains(status, "chat 0/") || !strings.Contains(status, "…") {
-			t.Errorf("width %d: quota was shortened without an ellipsis: %q", tc.width, status)
+
+		last := strings.TrimSpace(lastFrameLine(plain(frame)))
+		if strings.Contains(last, "key_c2b2") || strings.Contains(last, "credits unlimited") {
+			t.Errorf("width %d: the bottom row still carries status items: %q", tc.width, last)
 		}
 	}
 }
 
-// Long values are cut with an ellipsis and short labels drop off; the frame
-// still has the exact height and no line is wider than the terminal.
+// Long values are cut with an ellipsis and lower-priority items drop off; the
+// frame still has the exact height and no line is wider than the terminal.
 func TestHomeFrameHoldsLongValuesAtNarrowWidths(t *testing.T) {
 	for _, w := range []int{40, 60} {
 		m := homeModel(t, w, 24)
@@ -226,9 +226,9 @@ func TestHomeFrameHoldsLongValuesAtNarrowWidths(t *testing.T) {
 		frame := m.View()
 		checkFrameFits(t, frame, w, 24)
 
-		status := strings.TrimRight(lastFrameLine(frame), " ")
-		if !strings.Contains(status, "key_c2b2") {
-			t.Errorf("width %d: the key dropped off before the long model: %q", w, status)
+		status := statusRow(frame)
+		if status == "" {
+			t.Fatalf("width %d: no status row:\n%s", w, frame)
 		}
 		if !strings.Contains(status, "…") {
 			t.Errorf("width %d: long values are not marked with an ellipsis: %q", w, status)
@@ -237,7 +237,7 @@ func TestHomeFrameHoldsLongValuesAtNarrowWidths(t *testing.T) {
 }
 
 // Every width gets the same frame height, including after a reply is on
-// screen: nothing pushes the status bar off the last row.
+// screen: nothing pushes the composer off the last rows.
 func TestFrameKeepsLayoutAfterChatLines(t *testing.T) {
 	for _, w := range []int{60, 80, 140} {
 		m := homeModel(t, w, 24)
@@ -246,9 +246,12 @@ func TestFrameKeepsLayoutAfterChatLines(t *testing.T) {
 		m.chat(chatResult, strings.Repeat("a long result line that has to wrap or clip ", 5))
 		frame := m.View()
 		checkFrameFits(t, frame, w, 24)
-		status := strings.TrimRight(lastFrameLine(frame), " ")
-		if !strings.Contains(status, "auto/best-coding") && !strings.Contains(status, "provider/") {
-			t.Errorf("width %d: status bar is not on the last row after chat lines: %q", w, status)
+		if statusRow(frame) == "" {
+			t.Errorf("width %d: status row is not on screen after chat lines:\n%s", w, frame)
+		}
+		last := strings.TrimSpace(lastFrameLine(plain(frame)))
+		if !strings.Contains(last, "? for shortcuts") {
+			t.Errorf("width %d: the hint row is not on the last row after chat lines: %q", w, last)
 		}
 	}
 }
