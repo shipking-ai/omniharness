@@ -50,17 +50,36 @@ rediscovered by trial.
 
 ## Install
 
+The npm package is the terminal UI. The Go CLI is a separate program on the
+same version line, shipped in the release archives.
+
+### Terminal UI (npm)
+
 ```bash
 npm install -g omniharness-cli
 ```
 
 ```bash
 omniharness            # launch the interactive TUI in the current directory
+omniharness doctor     # check the gateway connection + auth, safely
+omniharness models     # list the routing catalog — combos · auto/* · providers
+omniharness --version  # print the installed version
+omniharness --help     # show all commands
+```
+
+### Go CLI (release archives or `go build ./cmd/omniharness`)
+
+```bash
 omniharness setup      # first run: gateway, key, picker, one proving call, config
 omniharness doctor     # check the gateway connection + auth, safely
 omniharness doctor --fix  # show the fix plan, ask, then write only on a yes
 omniharness usage      # what each OmniRoute connection has left
-omniharness models     # list the routing catalog — combos · auto/* · providers
+omniharness run "fix the failing test"   # headless, current directory
+omniharness run "fix the test" --model free-stack  # one run, not saved
+omniharness resume <id> --model auto/cheap         # resume with another route
+omniharness stack      # choose the model combo
+omniharness serve      # browser view on loopback
+omniharness desktop    # the same view in its own window
 ```
 
 `omniharness setup` proves the chosen model with one cheap call before it
@@ -68,10 +87,10 @@ writes the config. `doctor` only reads; `doctor --fix` prints every change it
 would make and asks first. `usage` reads OmniRoute's own usage endpoint and
 never invents a spend figure.
 
-For the Go CLI, `omniharness run` and `omniharness resume` take `--model <id>`
-to route one run through a model or bare account combo (for example
-`free-stack`) without changing the saved config. The Go TUI opens the same
-picker with `Ctrl+O`; it shows the real selectable id and saves the choice.
+`omniharness run` and `omniharness resume` take `--model <id>` to route one run
+through a model or bare account combo (for example `free-stack`) without
+changing the saved config. The Go TUI opens the same picker with `Ctrl+O`; it
+shows the real selectable id and saves the choice.
 
 Point it at your gateway (defaults shown):
 
@@ -279,7 +298,7 @@ you. For a repository you do not trust, run it in a container or VM.
 
 ## Architecture
 
-Two front ends over one core. `internal/gateway` is the **only** place that talks to OmniRoute — swap it for a direct provider or an in-process stub and the whole suite runs offline.
+Four front ends over one core. `internal/gateway` is the **only** place that talks to OmniRoute — swap it for a direct provider or an in-process stub and the whole suite runs offline.
 
 ```
   TUI (npm, Ink/React)   CLI (Go, cobra)   web view   desktop window
@@ -337,7 +356,7 @@ gofmt -l ./cmd ./internal && go vet ./... && go test ./...
 bash scripts/check-versions.sh           # Go, npm and docs agree on the version
 ```
 
-Every pull request runs [`ci.yml`](.github/workflows/ci.yml) — gofmt, `go vet`, the Go suite, and the TypeScript suite + build — and both checks are required to merge. That is where the Go side is gated. A push to `main` that changes shipped code then runs [`publish.yml`](.github/workflows/publish.yml), which re-runs the TypeScript suite, publishes `omniharness-cli` via npm **trusted publishing (OIDC)** — no token is stored, provenance is attached automatically — then cross-compiles the Go CLI for all six targets and attaches them to a tagged GitHub release with notes generated from that release's commits.
+Every pull request runs [`ci.yml`](.github/workflows/ci.yml) — gofmt, `go vet`, the Go suite on Linux, macOS and Windows, and the TypeScript suite + build — and all four checks (`go`, `npm`, `platforms (macos-latest)`, `platforms (windows-latest)`) are required to merge. That is where the Go side is gated. A push to `main` that changes shipped code then runs [`publish.yml`](.github/workflows/publish.yml), which re-runs the TypeScript suite, publishes `omniharness-cli` via npm **trusted publishing (OIDC)** — no token is stored, provenance is attached automatically — then cross-compiles the Go CLI for all six targets and attaches them to a tagged GitHub release with notes generated from that release's commits.
 
 A version number is something people depend on, so documentation, the landing page, tests and workflow edits do not cut one; a commit touching both docs and code still does. Each release bumps the patch from the version on npm. To start a new line — 2.0.0 was cut this way — set the version in `npm/package.json`: a version there newer than the published one is released as written. To release anyway — a corrected README inside the npm tarball, or a release that failed partway — run the workflow by hand from the Actions tab.
 

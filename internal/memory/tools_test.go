@@ -83,6 +83,23 @@ func TestToolStatsKeepsTheMostRecentError(t *testing.T) {
 	}
 }
 
+func TestToolStatsKeepsTheLastInsertedErrorWhenTimestampsTie(t *testing.T) {
+	s := toolStore(t)
+	for i, msg := range []string{"first failure", "most recent failure"} {
+		if _, err := s.DB().Exec(`INSERT INTO tool_calls (id, session_id, tool, status, error, created_at)
+			VALUES (?, 's1', 't', 'failed', ?, '2026-01-01T00:00:00Z')`, string(rune('a'+i)), msg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stats, err := ToolStats(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats[0].LastError != "most recent failure" {
+		t.Errorf("LastError = %q, want the last inserted one", stats[0].LastError)
+	}
+}
+
 func TestToolStatsOnAnEmptyStore(t *testing.T) {
 	stats, err := ToolStats(toolStore(t))
 	if err != nil {

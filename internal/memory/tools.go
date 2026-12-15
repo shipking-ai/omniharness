@@ -72,7 +72,7 @@ func ToolStats(s *session.Store) ([]ToolStat, error) {
 	errRows, err := s.DB().Query(`
 		SELECT tool, error FROM tool_calls
 		WHERE status = 'failed' AND error <> ''
-		ORDER BY created_at ASC`)
+		ORDER BY rowid ASC`)
 	if err != nil {
 		return nil, fmt.Errorf("aggregate tool errors: %w", err)
 	}
@@ -83,7 +83,7 @@ func ToolStats(s *session.Store) ([]ToolStat, error) {
 		if err := errRows.Scan(&tool, &msg); err != nil {
 			return nil, err
 		}
-		latest[tool] = msg // ascending order, so the last write wins
+		latest[tool] = msg // insertion order, so the last write wins
 	}
 	if err := errRows.Err(); err != nil {
 		return nil, err
