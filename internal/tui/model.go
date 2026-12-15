@@ -242,6 +242,9 @@ type Model struct {
 	// and the gateway catalog, filtered by what is typed.
 	pickerSel    int
 	pickerFilter string
+	// pickedID is the id chosen on Enter. Setup reads it directly instead of
+	// inferring the choice from the current config, which can be stale.
+	pickedID string
 	// catalog is what /v1/models listed. combosErr and catalogErr mean the
 	// gateway did not answer for that group, so it contributes no entries.
 	catalog        []string

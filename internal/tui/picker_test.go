@@ -58,6 +58,54 @@ func TestPickerShowsThreeGroupsAtEveryWidth(t *testing.T) {
 	}
 }
 
+// The picker shows the real selectable id, and descriptions stay whole at
+// 80 and 100 columns instead of ending mid-word.
+func TestPickerShowsRealIDsAndFullDescriptions(t *testing.T) {
+	for _, w := range []int{80, 100} {
+		m := pickerModel(t)
+		m.width = w
+		frame := m.renderModelPicker()
+		for _, want := range []string{
+			"auto/best-chat", "auto/best-coding", "auto/best-coding-fast",
+			"best general chat model", "best provisioned model for coding work",
+			"best provisioned model for deep reasoning",
+		} {
+			if !strings.Contains(frame, want) {
+				t.Errorf("width %d: picker is missing %q:\n%s", w, want, frame)
+			}
+		}
+		for _, bad := range []string{"coding wo…", "deep reas…"} {
+			if strings.Contains(frame, bad) {
+				t.Errorf("width %d: description cut mid-word %q:\n%s", w, bad, frame)
+			}
+		}
+	}
+}
+
+func TestShortenWordsCutsAtWordBoundary(t *testing.T) {
+	if got := shortenWords("alpha beta gamma", 12); got != "alpha beta…" {
+		t.Fatalf("shortenWords = %q, want alpha beta…", got)
+	}
+	if got := shortenWords("short enough", 20); got != "short enough" {
+		t.Fatalf("shortenWords changed a string that fits: %q", got)
+	}
+}
+
+// Enter returns the id under the cursor, not the old current value. Setup
+// must save what the person highlighted.
+func TestPickerEnterReturnsHighlightedID(t *testing.T) {
+	m := pickerModel(t)
+	m.cfg.Models.Default = "free-stack"
+	m.configPath = ""
+	m, _ = update(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	if m.pickedID != "auto/best-chat" {
+		t.Fatalf("pickedID = %q, want auto/best-chat", m.pickedID)
+	}
+	if m.cfg.Models.Default != "auto/best-chat" {
+		t.Fatalf("model = %q, want auto/best-chat", m.cfg.Models.Default)
+	}
+}
+
 // A typed filter searches all three groups at once, and a group with no match
 // takes its heading with it.
 func TestPickerFiltersAcrossGroups(t *testing.T) {
@@ -201,8 +249,8 @@ func TestPickerScrollsToTheSelectedRow(t *testing.T) {
 		t.Fatalf("pickerSel = %d, want %d", m.pickerSel, len(entries)-1)
 	}
 	frame := m.renderModelPicker()
-	if !strings.Contains(frame, last.Label) {
-		t.Fatalf("the selected last entry %q is off screen:\n%s", last.Label, frame)
+	if !strings.Contains(frame, last.ID) {
+		t.Fatalf("the selected last entry %q is off screen:\n%s", last.ID, frame)
 	}
 }
 

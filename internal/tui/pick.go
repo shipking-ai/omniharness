@@ -45,15 +45,15 @@ func (a *pickerApp) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.m.width, a.m.height = msg.Width, msg.Height
 		return a, nil
 	case tea.KeyMsg:
-		before := a.m.cfg.Models.Default
 		updated, cmd := a.m.handleModelPickerKey(msg)
 		a.m = updated.(*Model)
 		if a.m.overlay == OverlayNone {
-			// Esc closes without changing the model; Enter saves the choice.
-			if msg.String() == "esc" || a.m.cfg.Models.Default == before && msg.String() != "enter" {
+			// Esc closes without changing the model; Enter returns the exact
+			// highlighted id, not the old current value.
+			if msg.String() == "esc" {
 				a.chosen = ""
 			} else {
-				a.chosen = a.m.cfg.Models.Default
+				a.chosen = a.m.pickedID
 			}
 			return a, tea.Quit
 		}

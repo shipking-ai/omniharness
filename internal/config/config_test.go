@@ -8,6 +8,17 @@ import (
 	"time"
 )
 
+// A user can name an OmniRoute account combo without a slash (for example
+// free-stack). The picker offers it and setup writes it, so Validate must
+// accept it: otherwise setup writes a config its own loader rejects.
+func TestValidateAcceptsBareAccountComboName(t *testing.T) {
+	c := Default()
+	c.Models.Default = "free-stack"
+	if err := c.Validate(); err != nil {
+		t.Fatalf("bare account combo name rejected: %v", err)
+	}
+}
+
 func TestDefaultsValidate(t *testing.T) {
 	c := Default()
 	if err := c.Validate(); err != nil {
@@ -208,9 +219,14 @@ high = "ask"
 
 func TestValidateRejectsBadModelRef(t *testing.T) {
 	c := Default()
-	c.Models.Default = "no-slash-here"
+	c.Models.Default = "bad model with spaces"
 	if err := c.Validate(); err == nil {
 		t.Fatal("expected error for invalid model ref")
+	}
+	c = Default()
+	c.Models.Default = "/missing-provider"
+	if err := c.Validate(); err == nil {
+		t.Fatal("expected error for a leading slash")
 	}
 	c = Default()
 	c.OmniRoute.Endpoint = "not-a-url"

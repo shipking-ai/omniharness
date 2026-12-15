@@ -377,9 +377,15 @@ func (c *Config) Validate() error {
 	return nil
 }
 
+// validModelRef accepts a provider/model id, an auto/* routing combo, or a
+// bare account combo name such as "free-stack". OmniRoute lets a user name a
+// combo without a slash, and the picker offers those names as real choices;
+// rejecting them here made setup write a config its own loader refused.
 func validModelRef(m string) bool {
-	i := strings.Index(m, "/")
-	return i > 0 && i < len(m)-1
+	if m == "" || strings.ContainsAny(m, " \t\r\n") {
+		return false
+	}
+	return !strings.HasPrefix(m, "/") && !strings.HasSuffix(m, "/") && !strings.Contains(m, "//")
 }
 
 func validCapability(c string) bool {

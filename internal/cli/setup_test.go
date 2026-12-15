@@ -95,6 +95,109 @@ func TestSetupWritesTheConfigAfterAProvingCall(t *testing.T) {
 	}
 }
 
+// The preset MOTI picked in the live test: setup writes it, the real loader
+// reads it back, and the runtime starts from it.
+func TestSetupWritesTheChosenPresetThatLoads(t *testing.T) {
+	srv := setupServer(t, http.StatusOK, "")
+	defer srv.Close()
+	stubPicker(t, "auto/best-chat")
+	t.Setenv("OMNIROUTE_URL", srv.URL)
+	t.Setenv("OMNIHARNESS_DATA_DIR", t.TempDir())
+
+	path := filepath.Join(t.TempDir(), "cfg.toml")
+	var out bytes.Buffer
+	if err := runSetup(context.Background(), strings.NewReader(""), &out, path, false); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("setup wrote a config its own loader rejects: %v\n%s", err, data)
+	}
+	if cfg.Models.Default != "auto/best-chat" {
+		t.Fatalf("saved model = %q, want auto/best-chat\n%s", cfg.Models.Default, data)
+	}
+	text := out.String()
+	for _, want := range []string{
+		"model    auto/best-chat via agnes · auto",
+		"gateway  " + srv.URL + " · Copilot Free · auto/best-chat",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("setup output is missing %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "free-stack") {
+		t.Errorf("setup reported an old choice instead of the picked preset:\n%s", text)
+	}
+	rt, err := runtime.New(cfg, runtime.Options{})
+	if err != nil {
+		t.Fatalf("the saved config could not start the runtime: %v", err)
+	}
+	defer rt.Close()
+}
+
+// An account combo can have no slash in its name. The picker offers it and
+// setup writes it; the loader must read that config back.
+func TestSetupWritesAnAccountComboConfigThatLoads(t *testing.T) {
+	srv := setupServer(t, http.StatusOK, "")
+	defer srv.Close()
+	stubPicker(t, "free-stack")
+	t.Setenv("OMNIROUTE_URL", srv.URL)
+	t.Setenv("OMNIHARNESS_DATA_DIR", t.TempDir())
+
+	path := filepath.Join(t.TempDir(), "cfg.toml")
+	var out bytes.Buffer
+	if err := runSetup(context.Background(), strings.NewReader(""), &out, path, false); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("the account combo config cannot be loaded: %v\n%s", err, data)
+	}
+	if cfg.Models.Default != "free-stack" {
+		t.Fatalf("saved model = %q, want free-stack\n%s", cfg.Models.Default, data)
+	}
+	if !strings.Contains(out.String(), "free-stack via agnes · auto") {
+		t.Fatalf("setup did not report the chosen combo:\n%s", out.String())
+	}
+}
+
+// Setup must not let the picker write the config before the proving call. The
+// picker gets no config path; setup writes the file once, after the call.
+func TestSetupDoesNotLetThePickerWriteBeforeProving(t *testing.T) {
+	srv := setupServer(t, http.StatusOK, "")
+	defer srv.Close()
+	t.Setenv("OMNIROUTE_URL", srv.URL)
+	t.Setenv("OMNIHARNESS_DATA_DIR", t.TempDir())
+
+	path := filepath.Join(t.TempDir(), "cfg.toml")
+	old := pickModel
+	t.Cleanup(func() { pickModel = old })
+	pickModel = func(ctx context.Context, cfg config.Config, rt *runtime.Runtime, p string) (string, error) {
+		if p != "" {
+			t.Errorf("setup passed config path %q to the picker; it could write before the proving call", p)
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("the config exists before the proving call: %v", err)
+		}
+		return "auto/best-chat", nil
+	}
+	var out bytes.Buffer
+	if err := runSetup(context.Background(), strings.NewReader(""), &out, path, false); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("setup did not write the config after proving: %v", err)
+	}
+}
+
 // A gateway that is not there is one sentence and one action.
 func TestSetupSaysOneLineWhenTheGatewayIsDown(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "cfg.toml")

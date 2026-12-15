@@ -110,7 +110,9 @@ func runSetup(ctx context.Context, in io.Reader, out io.Writer, path string, ove
 		return fmt.Errorf("OmniRoute did not return its model list (%s) — check the gateway in the OmniRoute dashboard, then run `omniharness setup` again", shortReason(err))
 	}
 
-	// 4. One step: the picker, with the default highlighted.
+	// 4. One step: the picker, with the default highlighted. The picker gets
+	// an empty config path so it only returns the choice: the config is
+	// written once, after the proving call below succeeds.
 	rt, err := runtime.New(cfg, runtime.Options{Gateway: gw})
 	if err != nil {
 		return fmt.Errorf("could not start the harness (%s) — run `omniharness doctor` for the detail", shortReason(err))
@@ -122,7 +124,7 @@ func runSetup(ctx context.Context, in io.Reader, out io.Writer, path string, ove
 		return fmt.Errorf("the model picker needs a terminal — run `omniharness setup` in a terminal")
 	}
 	fmt.Fprintln(out, "pick a model — enter accepts the highlighted one, esc cancels")
-	chosen, err := pickModel(ctx, cfg, rt, path)
+	chosen, err := pickModel(ctx, cfg, rt, "")
 	if err != nil {
 		return fmt.Errorf("the picker could not open (%s) — run `omniharness setup` again in a terminal", shortReason(err))
 	}

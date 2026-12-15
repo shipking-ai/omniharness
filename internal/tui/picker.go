@@ -133,6 +133,7 @@ func (m *Model) openPicker() tea.Cmd {
 	m.overlay = OverlayModelPicker
 	m.pickerFilter = ""
 	m.pickerSel = 0
+	m.pickedID = ""
 	for i, e := range m.filteredEntries() {
 		if e.Current {
 			m.pickerSel = i
@@ -167,6 +168,7 @@ func (m *Model) handleModelPickerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		id := entries[m.pickerSel].ID
+		m.pickedID = id
 		m.overlay = OverlayNone
 		m.pickerFilter = ""
 		m.pickerSel = 0
@@ -204,6 +206,12 @@ func (m *Model) renderModelPicker() string {
 		b.WriteString(m.styles.muted.Render(truncate("the gateway did not answer — showing built-in presets", w)) + "\n")
 	}
 	b.WriteString("\n")
+	idW := pickerIDWidth(w, "")
+	descW := w - 2 - idW - 1
+	if descW < 1 {
+		descW = 1
+	}
+	b.WriteString("  " + m.styles.muted.Render(padRight("id", idW)) + " " + m.styles.muted.Render(shortenWords("description", descW)) + "\n")
 
 	entries := m.filteredEntries()
 	if len(entries) == 0 {
@@ -276,29 +284,82 @@ func (m *Model) renderModelPicker() string {
 	return b.String()
 }
 
-// pickerLine is one entry: a plain name in a fixed column, then what it means.
-// The name is what the user reads; the id is what gets saved.
-func (m *Model) pickerLine(e pickerEntry, selected bool, w int) string {
-	labelW := 18
-	if w-2-labelW < 8 {
-		labelW = w / 3
-		if labelW < 1 {
-			labelW = 1
+// pickerIDWidth picks the id column width. Presets such as
+// auto/best-coding-fast fit whole on an 80-column terminal; a longer catalog
+// id gets more room when the description still has space.
+func pickerIDWidth(w int, id string) int {
+	idW := 21
+	if w < 60 {
+		idW = w / 3
+		if idW < 8 {
+			idW = 8
 		}
 	}
-	label := padRight(truncate(e.Label, labelW), labelW)
+	if len(id) > idW {
+		if room := w - 2 - len(id) - 2 - 12; room >= 0 {
+			idW = len(id)
+		}
+	}
+	if idW > 28 {
+		idW = 28
+	}
+	if max := w - 4; idW > max {
+		idW = max
+	}
+	if idW < 1 {
+		idW = 1
+	}
+	return idW
+}
+
+// shortenWords shortens s at a word boundary with an ellipsis. It never cuts
+// a word in half unless one word alone is wider than max.
+func shortenWords(s string, max int) string {
+	if max < 1 {
+		return ""
+	}
+	if lipgloss.Width(s) <= max {
+		return s
+	}
+	words := strings.Fields(s)
+	out := ""
+	for _, word := range words {
+		candidate := word
+		if out != "" {
+			candidate = out + " " + word
+		}
+		if lipgloss.Width(candidate)+1 > max {
+			break
+		}
+		out = candidate
+	}
+	if out == "" {
+		return clipLine(words[0], max)
+	}
+	return out + "…"
+}
+
+// pickerLine is one entry: the real selectable id in a fixed column, then
+// what it means. The id is what gets saved, so the picker shows it directly.
+func (m *Model) pickerLine(e pickerEntry, selected bool, w int) string {
+	idW := pickerIDWidth(w, e.ID)
+	id := padRight(clipLine(e.ID, idW), idW)
+	descW := w - 2 - idW - 1
+	if descW < 1 {
+		descW = 1
+	}
 	desc := e.Desc
 	if e.Current {
 		if desc != "" {
-			desc += "  "
+			desc += " "
 		}
 		desc += "current"
 	}
-	desc = truncate(desc, w-2-labelW)
+	desc = shortenWords(desc, descW)
 	if selected {
-		return m.styles.accent.Render(truncate("> "+label+desc, w))
+		return m.styles.accent.Render("> "+id+" ") + m.styles.accent.Render(desc)
 	}
-	return "  " + label + m.styles.muted.Render(desc)
+	return "  " + id + " " + m.styles.muted.Render(desc)
 }
 
 // padRight pads s to n columns with spaces.
