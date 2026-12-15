@@ -37,6 +37,13 @@ on:
   # npm tarball, say, or re-running a release that failed partway.
   workflow_dispatch:
 
+# Releases run one at a time. Two pushes merged close together used to both
+# read the same published npm version and try to publish the same number; a
+# queued run also already contains the commits from the run before it.
+concurrency:
+  group: publish-main
+  cancel-in-progress: false
+
 permissions:
   id-token: write # required for OIDC trusted publishing
   contents: write # create the release tag and upload the Go binaries
