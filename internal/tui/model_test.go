@@ -42,8 +42,8 @@ func TestModelRendersWithoutTerminal(t *testing.T) {
 	m, _ := newTestModel(t)
 	m.width, m.height = 100, 30
 	view := m.View()
-	if !strings.Contains(view, "Ctrl+O") {
-		t.Fatalf("footer shortcuts missing: %s", view)
+	if !strings.Contains(view, "? for shortcuts") {
+		t.Fatalf("hint line missing: %s", view)
 	}
 	if !strings.Contains(view, "describe a task") {
 		t.Fatalf("chat prompt missing: %s", view)
@@ -312,9 +312,9 @@ func TestModelViewRenders(t *testing.T) {
 	if view == "" {
 		t.Fatal("View() returned empty string")
 	}
-	// Should contain footer with shortcuts.
-	if !strings.Contains(view, "Ctrl+O") {
-		t.Fatalf("footer shortcuts missing: %s", view)
+	// Should contain the hint line under the prompt box.
+	if !strings.Contains(view, "? for shortcuts") {
+		t.Fatalf("hint line missing: %s", view)
 	}
 }
 

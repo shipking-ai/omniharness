@@ -267,15 +267,13 @@ type Styles struct {
 
 // New builds the TUI model.
 func New(cfg config.Config, rt *runtime.Runtime, configPath string) *Model {
+	styles := makeStyles(cfg.TUI.Color)
 	in := textinput.New()
 	in.Placeholder = "describe a task…"
 	in.Prompt = "> "
+	in.PromptStyle = styles.accent
+	in.PlaceholderStyle = styles.muted
 	in.CharLimit = 1000
-
-	convo := []chatLine{
-		{Kind: chatHarness, Text: "omniharness — agent orchestration for OmniRoute", Time: time.Now().Format("15:04:05")},
-		{Kind: chatHarness, Text: "describe a task below · Ctrl+O picks a model", Time: time.Now().Format("15:04:05")},
-	}
 
 	return &Model{
 		cfg:          cfg,
@@ -285,9 +283,8 @@ func New(cfg config.Config, rt *runtime.Runtime, configPath string) *Model {
 		input:        in,
 		inputFocused: false,
 		status:       task.StatusPending,
-		styles:       makeStyles(cfg.TUI.Color),
+		styles:       styles,
 		modelStatID:  map[string]int{},
-		conversation: convo,
 	}
 }
 
@@ -300,7 +297,7 @@ func makeStyles(color bool) Styles {
 			ok:     lipgloss.NewStyle().Bold(true),
 			err:    lipgloss.NewStyle().Bold(true),
 			warn:   lipgloss.NewStyle().Bold(true),
-			border: lipgloss.NewStyle().Padding(0, 1),
+			border: lipgloss.NewStyle().Border(lipgloss.NormalBorder()).Padding(0, 1),
 			footer: lipgloss.NewStyle().Faint(true).Padding(0, 1),
 			title:  lipgloss.NewStyle().Bold(true),
 		}
@@ -581,6 +578,45 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleOverlayKey(msg)
 	}
 
+	// Global shortcuts work with the prompt focused too: that is the home
+	// screen's state, and a shortcut that only works after Esc is not a
+	// shortcut anyone finds.
+	switch msg.String() {
+	case "ctrl+o", "ctrl+O":
+		return m, m.openPicker()
+	case "ctrl+a", "ctrl+A":
+		m.overlay = OverlaySessions
+		m.refreshSessions()
+		return m, nil
+	case "ctrl+k", "ctrl+K":
+		m.keyInput = true
+		m.endpointInput = false
+		m.input.SetValue("")
+		m.input.Placeholder = "paste your OmniRoute API key (sk-…)"
+		m.inputFocused = true
+		return m, m.input.Focus()
+	case "ctrl+e", "ctrl+E":
+		m.endpointInput = true
+		m.keyInput = false
+		m.input.SetValue(m.cfg.OmniRoute.Endpoint)
+		m.input.Placeholder = "OmniRoute endpoint URL (e.g. http://localhost:20128)"
+		m.inputFocused = true
+		return m, m.input.Focus()
+	case "ctrl+t", "ctrl+T":
+		// Diagnostics, not front-line: what this run can actually do, by
+		// capability rather than by tool name. Kept behind a key so the main
+		// view stays task/plan/action and does not become a dashboard.
+		m.overlay = OverlayCapabilities
+		return m, nil
+	case "?", "ctrl+/":
+		// On an empty prompt, ? opens help. Once something is typed, ? is a
+		// normal character in the question being typed.
+		if !m.inputFocused || strings.TrimSpace(m.input.Value()) == "" {
+			m.overlay = OverlayHelp
+			return m, nil
+		}
+	}
+
 	// Input mode.
 	if m.inputFocused {
 		switch msg.String() {
@@ -614,7 +650,8 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	// Global shortcuts.
+	// Shortcuts that apply when the prompt does not have focus. Typing q, i
+	// or c in the prompt is text, not a command.
 	switch msg.String() {
 	case "ctrl+c", "q":
 		if m.running {
@@ -622,33 +659,6 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		return m, tea.Quit
-	case "ctrl+o", "ctrl+O":
-		return m, m.openPicker()
-	case "ctrl+a", "ctrl+A":
-		m.overlay = OverlaySessions
-		m.refreshSessions()
-		return m, nil
-	case "ctrl+k", "ctrl+K":
-		m.keyInput = true
-		m.input.SetValue("")
-		m.input.Placeholder = "paste your OmniRoute API key (sk-…)"
-		m.inputFocused = true
-		return m, m.input.Focus()
-	case "ctrl+e", "ctrl+E":
-		m.endpointInput = true
-		m.input.SetValue(m.cfg.OmniRoute.Endpoint)
-		m.input.Placeholder = "OmniRoute endpoint URL (e.g. http://localhost:20128)"
-		m.inputFocused = true
-		return m, m.input.Focus()
-	case "?", "ctrl+/":
-		m.overlay = OverlayHelp
-		return m, nil
-	case "ctrl+t", "ctrl+T":
-		// Diagnostics, not front-line: what this run can actually do, by
-		// capability rather than by tool name. Kept behind a key so the main
-		// view stays task/plan/action and does not become a dashboard.
-		m.overlay = OverlayCapabilities
-		return m, nil
 	case "i":
 		m.inputFocused = true
 		return m, m.input.Focus()
@@ -753,7 +763,8 @@ func (m *Model) handleSessionsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	switch msg.Type {
 	case tea.MouseLeft:
-		if msg.Y >= m.height-2 {
+		// The prompt box sits in the last five rows, above the status bar.
+		if msg.Y >= m.height-5 {
 			m.inputFocused = true
 			return m, m.input.Focus()
 		}
