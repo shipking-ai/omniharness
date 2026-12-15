@@ -163,7 +163,8 @@ func TestMCPToolIsOfferedToTheModel(t *testing.T) {
 	for _, spec := range ag.toolSpecs(DefaultRoles()[RoleImplementer]) {
 		offered[spec.Function.Name] = true
 	}
-	if !offered["mcp:blender:render"] {
+	// The model is offered the safe form of the name: the API refuses colons.
+	if !offered[tools.SanitizeName("mcp:blender:render")] {
 		t.Fatal("the implementer was not offered the MCP tool; it is registered but unreachable")
 	}
 	// The native set must be unchanged by the switch to capability matching.

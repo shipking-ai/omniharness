@@ -26,8 +26,12 @@ const npmPackage = "omniharness-cli"
 func newUpdateCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "update",
-		Short: "Update OmniHarness to the latest release",
-		Args:  cobra.NoArgs,
+		Short: "Replace this binary with the newest release",
+		Example: `  omniharness update
+  omniharness update --check`,
+		Long: `Downloads the release for this platform and replaces the running binary. The
+old binary is kept until the new one runs.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runUpdate(cmd.Context())
 		},

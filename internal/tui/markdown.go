@@ -19,9 +19,9 @@ import (
 var (
 	mdText    = lipgloss.NewStyle().Foreground(lipgloss.Color("#DCE6F2"))
 	mdBold    = mdText.Bold(true)
-	mdHeading = lipgloss.NewStyle().Foreground(pAccent).Bold(true)
+	mdHeading = lipgloss.NewStyle().Foreground(lipgloss.Color("#5EEAD4")).Bold(true)
 	mdCode    = lipgloss.NewStyle().Foreground(lipgloss.Color("#7DD3C0"))
-	mdRule    = lipgloss.NewStyle().Foreground(pMuted)
+	mdRule    = lipgloss.NewStyle().Foreground(lipgloss.Color("#8B93A7"))
 
 	mdFence  = regexp.MustCompile("^\\s*```")
 	mdHead   = regexp.MustCompile(`^(#{1,6})\s+(.*)$`)

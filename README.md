@@ -56,9 +56,22 @@ npm install -g omniharness-cli
 
 ```bash
 omniharness            # launch the interactive TUI in the current directory
+omniharness setup      # first run: gateway, key, picker, one proving call, config
 omniharness doctor     # check the gateway connection + auth, safely
+omniharness doctor --fix  # show the fix plan, ask, then write only on a yes
+omniharness usage      # what each OmniRoute connection has left
 omniharness models     # list the routing catalog — combos · auto/* · providers
 ```
+
+`omniharness setup` proves the chosen model with one cheap call before it
+writes the config. `doctor` only reads; `doctor --fix` prints every change it
+would make and asks first. `usage` reads OmniRoute's own usage endpoint and
+never invents a spend figure.
+
+For the Go CLI, `omniharness run` and `omniharness resume` take `--model <id>`
+to route one run through a model or bare account combo (for example
+`free-stack`) without changing the saved config. The Go TUI opens the same
+picker with `Ctrl+O`; it shows the real selectable id and saves the choice.
 
 Point it at your gateway (defaults shown):
 
@@ -286,8 +299,13 @@ Two front ends over one core. `internal/gateway` is the **only** place that talk
 The Go side (`internal/**`) carries the orchestration engine and a scriptable CLI:
 
 ```bash
+omniharness setup                        # first run: gateway, key, picker, proving call, config
 omniharness doctor                       # check endpoint + auth, safely
+omniharness doctor --fix                 # show the plan, ask, then write on a yes
+omniharness usage                        # quota and credits per connection
 omniharness run "fix the failing test"   # headless, current directory
+omniharness run "fix the test" --model free-stack  # one run, not saved
+omniharness resume <id> --model auto/cheap         # resume with another route
 omniharness stack                        # choose the model combo
 omniharness stats                        # spend, tool use and outcomes — by model, tool and strategy
 omniharness diagnose <session>           # anti-patterns in a recorded run; no model is called
@@ -316,6 +334,7 @@ cd npm && npm install && npm test && npm run build
 
 # Go core
 gofmt -l ./cmd ./internal && go vet ./... && go test ./...
+bash scripts/check-versions.sh           # Go, npm and docs agree on the version
 ```
 
 Every pull request runs [`ci.yml`](.github/workflows/ci.yml) — gofmt, `go vet`, the Go suite, and the TypeScript suite + build — and both checks are required to merge. That is where the Go side is gated. A push to `main` that changes shipped code then runs [`publish.yml`](.github/workflows/publish.yml), which re-runs the TypeScript suite, publishes `omniharness-cli` via npm **trusted publishing (OIDC)** — no token is stored, provenance is attached automatically — then cross-compiles the Go CLI for all six targets and attaches them to a tagged GitHub release with notes generated from that release's commits.

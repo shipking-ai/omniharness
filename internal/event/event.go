@@ -37,6 +37,7 @@ const (
 	AgentCancelled     Type = "agent.cancelled"
 	AgentTranscript    Type = "agent.transcript"
 	ModelRequested     Type = "model.requested"
+	ModelDelta         Type = "model.delta"
 	ModelResponded     Type = "model.responded"
 	ModelFailed        Type = "model.failed"
 	ToolRequested      Type = "tool.requested"

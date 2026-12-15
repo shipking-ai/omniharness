@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"omniharness/internal/budget"
 	composer "omniharness/internal/context"
@@ -276,6 +277,10 @@ type Agent struct {
 	// repeats guards against the model spinning on one identical tool call;
 	// see stall.go. Reset at the start of every Run.
 	repeats repeatTracker
+	// nudged is spent once per run: when a model answers a task that needs
+	// work without calling any tool, it is asked once more before the run is
+	// called a failure. See Run.
+	nudged bool
 
 	deps   Deps
 	mu     sync.Mutex
@@ -455,6 +460,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	roleCfg := a.deps.Roles[a.Role]
 	toolSpecs := a.toolSpecs(roleCfg)
 	a.repeats = repeatTracker{}
+	a.nudged = false
 
 	for iter := 0; iter < a.deps.MaxIterations; iter++ {
 		// Pause checkpoint: block until resumed or cancelled.
@@ -512,13 +518,40 @@ func (a *Agent) Run(ctx context.Context) error {
 		}
 
 		msg := resp.Choices[0].Message
-		if msg.Content != "" {
+		usable := usableAnswer(msg.Content)
+		if usable {
 			a.Summary = composer.Summarize([]composer.Message{{Role: "assistant", Content: msg.Content}}, 1500)
 		}
 		a.setLifecycle(LifecycleThinking, task.StatusRunning, "thinking")
 
 		if len(msg.ToolCalls) == 0 {
-			// Final answer.
+			// A reply with no tool call ends the run. It is only an answer when
+			// the model did what was asked: a task that changes files, closed
+			// with prose and zero tool calls, did nothing — and an image-bot
+			// blob is not an answer at all. Both were reported as "completed"
+			// before this check existed.
+			needsWork := a.Profile.ModifiesFiles && a.ToolCalls == 0
+			if (needsWork || !usable) && !a.nudged {
+				a.nudged = true
+				if usable {
+					a.Transcript = append(a.Transcript, msg)
+				}
+				nudge := noToolCallNudge
+				if !usable {
+					nudge = unreadableReplyNudge
+				}
+				a.Transcript = append(a.Transcript, gateway.Message{Role: "user", Content: nudge})
+				a.publish(&event.LogMessageData{Level: "warn", Message: "the model replied without doing the work; asked once more"})
+				continue
+			}
+			if needsWork || !usable {
+				reason := "the model replied without calling any tool, so no work was done"
+				if !usable && msg.Content != "" {
+					reason = "the model's reply was not an answer: it looks like a tool blob rather than text"
+				}
+				a.setLifecycle(LifecycleFailed, task.StatusFailed, reason)
+				return fmt.Errorf("%s", reason)
+			}
 			if msg.Content != "" {
 				a.Transcript = append(a.Transcript, msg)
 			}
@@ -601,6 +634,41 @@ func (a *Agent) Run(ctx context.Context) error {
 	return fmt.Errorf("agent exceeded %d iterations", a.deps.MaxIterations)
 }
 
+const (
+	// noToolCallNudge asks a model that talked without acting to act. It is
+	// sent once; a second prose-only reply ends the run as a failure.
+	noToolCallNudge = "Your reply did not call any tool. This task asks for a change in the workspace, so describing the change is not the work. Call the tool that does it now."
+	// unreadableReplyNudge is for a reply that is a tool blob (an image or
+	// function envelope) rather than text. That is not an answer, and it must
+	// never be shown or saved as one.
+	unreadableReplyNudge = "Your reply was not an answer: it looks like a tool blob rather than text. Call one of the tools you were given, or reply in one short plain-text sentence."
+)
+
+// usableAnswer reports whether a reply is something a person could read: not
+// empty, and not a tool blob the model emitted instead of calling a tool. A
+// streamed image-bot envelope was once stored as a task's answer and printed as
+// its result; this is the check that keeps that out.
+func usableAnswer(s string) bool {
+	t := strings.TrimSpace(s)
+	if t == "" {
+		return false
+	}
+	lower := strings.ToLower(t)
+	if strings.HasPrefix(lower, "<function") || strings.HasPrefix(lower, "<tool>") {
+		return false
+	}
+	if strings.HasPrefix(t, "{") {
+		var probe struct {
+			ChatbotMessage string `json:"chatbot_message"`
+			ImageURL       string `json:"image_url"`
+		}
+		if json.Unmarshal([]byte(t), &probe) == nil && probe.ChatbotMessage != "" {
+			return false
+		}
+	}
+	return true
+}
+
 // callModel composes context and performs one model call.
 func (a *Agent) callModel(ctx context.Context, toolSpecs []gateway.ToolSpec, roleCfg RoleConfig) (*gateway.ChatResponse, error) {
 	// One call may run on a different model than the rest — an image
@@ -637,7 +705,7 @@ func (a *Agent) callModel(ctx context.Context, toolSpecs []gateway.ToolSpec, rol
 	}
 
 	a.setLifecycle(LifecycleThinking, task.StatusRunning, "thinking")
-	a.publish(&event.ModelRequestedData{Model: modelRef, TaskID: a.TaskID, AgentID: a.ID, Stream: false, Reason: reason})
+	a.publish(&event.ModelRequestedData{Model: modelRef, TaskID: a.TaskID, AgentID: a.ID, Stream: true, Reason: reason})
 
 	start := time.Now()
 	req := gateway.ChatRequest{
@@ -645,7 +713,17 @@ func (a *Agent) callModel(ctx context.Context, toolSpecs []gateway.ToolSpec, rol
 		Messages: toGatewayMessages(out.Messages),
 		Tools:    toolSpecs,
 	}
-	resp, err := a.deps.Gateway.Chat(ctx, req)
+	// Text is published as it arrives so the surfaces show the reply being
+	// written, not one blob at the end. A gateway that will not stream falls
+	// back inside ChatStream; the callback is then simply not called.
+	var streamed int64
+	resp, err := a.deps.Gateway.ChatStream(ctx, req, func(piece string) {
+		streamed += int64(utf8.RuneCountInString(piece))
+		a.publish(&event.ModelDeltaData{
+			Model: modelRef, TaskID: a.TaskID, AgentID: a.ID,
+			Text: piece, Chars: streamed,
+		})
+	})
 	latency := time.Since(start)
 	if err != nil {
 		a.publish(&event.ModelFailedData{Model: modelRef, TaskID: a.TaskID, AgentID: a.ID, Error: err.Error()})
@@ -654,15 +732,20 @@ func (a *Agent) callModel(ctx context.Context, toolSpecs []gateway.ToolSpec, rol
 	}
 
 	usage := resp.Usage
-	// Price the call against the model that actually ran it. Asking for
-	// "auto/best-coding" and pricing "best-coding" matches no entry in the
-	// pricing table, so every routed call silently fell back to blended
-	// mid-tier rates — a number that looked precise and was a guess.
+	// The budget keeps the conservative price-table estimate, priced against
+	// the model that actually ran it: a route that does not price its calls
+	// still has to be capped. What is reported, though, is the charge the
+	// gateway measured. An estimate printed as the cost of a run is a number
+	// nobody measured.
 	costRef := modelRef
 	if resp.Model != "" {
 		costRef = resp.Model
 	}
-	cost := model.EstimateCost(costRef, usage.PromptTokens, usage.CompletionTokens)
+	estimate := model.EstimateCost(costRef, usage.PromptTokens, usage.CompletionTokens)
+	cost := 0.0
+	if resp.CostKnown {
+		cost = resp.CostUSD
+	}
 	a.mu.Lock()
 	a.TokensIn += usage.PromptTokens
 	a.TokensOut += usage.CompletionTokens
@@ -670,7 +753,7 @@ func (a *Agent) callModel(ctx context.Context, toolSpecs []gateway.ToolSpec, rol
 	a.Latency += latency
 	a.mu.Unlock()
 	if a.deps.Budget != nil {
-		a.deps.Budget.AddTokens(usage.PromptTokens+usage.CompletionTokens, cost)
+		a.deps.Budget.AddTokens(usage.PromptTokens+usage.CompletionTokens, estimate)
 	}
 	// What the provider served from its prompt cache, when it says. An agent
 	// loop re-sends the same frame every turn, so this is the difference
@@ -683,7 +766,11 @@ func (a *Agent) callModel(ctx context.Context, toolSpecs []gateway.ToolSpec, rol
 	a.publish(&event.ModelRespondedData{
 		// modelRef, not a.Model: a routed vision turn runs on a different
 		// model, and the reply must be attributed to the one that produced it.
-		Model: modelRef, ResolvedModel: resp.Model, TaskID: a.TaskID, AgentID: a.ID,
+		// Provider is the route the gateway named, which the requested id (a
+		// combo) cannot tell you.
+		Model: modelRef, ResolvedModel: resp.Model, Provider: resp.Provider,
+		TaskID: a.TaskID, AgentID: a.ID,
+		Strategy: resp.Strategy, Attempts: resp.Attempts,
 		TokensIn: usage.PromptTokens, TokensOut: usage.CompletionTokens, CachedIn: cachedIn,
 		CostUSD: cost, Latency: latency,
 	})
@@ -707,12 +794,32 @@ func (a *Agent) recordModelCall(req gateway.ChatRequest, resp *gateway.ChatRespo
 	// one turn. Recording a.Model credited that work to the wrong model and
 	// put its cost on the wrong row.
 	provider, _ := gateway.SplitModel(req.Model)
+	cost := model.EstimateCost(a.Model, in, out)
+	if resp != nil && resp.Provider != "" {
+		// The gateway named the route; SplitModel only knows the requested id,
+		// and a combo's id is `auto/...`, which is not a provider.
+		provider = resp.Provider
+	}
+	if resp != nil && resp.CostKnown {
+		// The charge the gateway measured outranks the local price table.
+		cost = resp.CostUSD
+	}
 	return a.deps.Store.RecordModelCall(&session.ModelCall{
 		SessionID: a.SessionID, TaskID: a.TaskID, AgentID: a.ID,
 		Provider: provider, Model: req.Model, TokensIn: in, TokensOut: out,
-		CostUSD: model.EstimateCost(a.Model, in, out), LatencyMS: latency.Milliseconds(),
+		CostUSD: cost, LatencyMS: latency.Milliseconds(),
 		Status: status, Error: errMsg,
 	})
+}
+
+// stringArg reads one string argument of a tool call, as the tool received it.
+// The event carries Path and Command from here so a client reads a field
+// instead of parsing the rendered argument text.
+func stringArg(args map[string]any, key string) string {
+	if v, ok := args[key].(string); ok {
+		return v
+	}
+	return ""
 }
 
 // plannedCall is one tool call taken as far as it can go without running it:
@@ -763,12 +870,14 @@ func (a *Agent) planTurn(ctx context.Context, calls []gateway.ToolCall, roleCfg 
 		}
 		p.args = args
 
-		tool, ok := a.deps.Tools.Get(name)
+		tool, registryName, ok := a.deps.Tools.FindByModelName(name)
 		if !ok {
 			p.refused = fmt.Sprintf("error: unknown tool %q", name)
 			planned = append(planned, p)
 			continue
 		}
+		name = registryName
+		p.tc.Function.Name = name
 		p.tool = tool
 		p.spec = tool.Spec()
 
@@ -784,6 +893,7 @@ func (a *Agent) planTurn(ctx context.Context, calls []gateway.ToolCall, roleCfg 
 
 		a.publish(&event.ToolRequestedData{
 			Tool: name, Input: text.Clip(tc.Function.Arguments, 200), Risk: string(p.spec.Risk), AgentID: a.ID,
+			Path: stringArg(args, "path"), Command: stringArg(args, "command"),
 		})
 
 		// Validate before policy, not after: a malformed call is the model's
@@ -894,7 +1004,13 @@ func (a *Agent) executeToolCall(ctx context.Context, p plannedCall) string {
 		_ = a.recordToolCall(name, "failed", spec.Risk, duration.Milliseconds(), runErr.Error())
 		return toolErrorMessage(name, runErr, text.Clip(result.Output, 2000))
 	}
-	a.publish(&event.ToolFinishedData{Tool: name, AgentID: a.ID, Status: "completed", Duration: duration, OutputLen: len(result.Output)})
+	// The result goes out with the event, capped: a browser has no scrollback
+	// to read it from, and a length alone told it that something came back
+	// without showing what.
+	a.publish(&event.ToolFinishedData{
+		Tool: name, AgentID: a.ID, Status: "completed", Duration: duration,
+		Output: capEventText(result.Output, 4000), OutputLen: len(result.Output),
+	})
 	_ = a.recordToolCall(name, "completed", spec.Risk, duration.Milliseconds(), "")
 	return result.Output
 }
@@ -920,7 +1036,10 @@ func (a *Agent) toolSpecs(roleCfg RoleConfig) []gateway.ToolSpec {
 			Type: "function",
 		})
 		// set fields via index to keep type literal simple
-		out[len(out)-1].Function.Name = spec.Name
+		// The model API refuses some characters, so the model is offered the
+		// safe form of the name; a call is mapped back on the way in.
+		safe, _ := tools.ModelName(spec.Name)
+		out[len(out)-1].Function.Name = safe
 		out[len(out)-1].Function.Description = spec.Description
 		out[len(out)-1].Function.Parameters = spec.Parameters
 	}
@@ -1088,6 +1207,21 @@ func (a *Agent) flushPendingImages() *gateway.Message {
 			Summary: fmt.Sprintf("attached %d image(s) for %s to look at", len(refs), viewer)})
 	}
 	return &gateway.Message{Role: "user", Content: b.String(), Images: refs}
+}
+
+// capEventText shortens a tool result for the event stream, on a rune
+// boundary, and says that it did. The stream feeds a browser and the TUI's
+// transcript; neither can show a megabyte, and a silent cut would look like the
+// tool stopped talking.
+func capEventText(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	cut := s[:max]
+	for len(cut) > 0 && !utf8.ValidString(cut) {
+		cut = cut[:len(cut)-1]
+	}
+	return cut + "\n… (truncated)"
 }
 
 // contextReason describes what composition had to give up, in the terms the

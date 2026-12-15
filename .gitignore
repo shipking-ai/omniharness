@@ -1,5 +1,7 @@
-# Build output
+# Build output. /omniharness is what `go build ./cmd/omniharness` writes at the
+# root on Linux and macOS; *.exe covers the same build on Windows, at any depth.
 /bin/
+/omniharness
 *.exe
 /dist/
 
