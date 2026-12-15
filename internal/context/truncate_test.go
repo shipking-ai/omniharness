@@ -61,3 +61,17 @@ func TestTruncateToTokensSurvivesATinyBudget(t *testing.T) {
 		}
 	}
 }
+
+// Summarize cut each line at 300 bytes after truncateToTokens had moved to
+// characters, so a line could end halfway through a character, and the
+// summary goes into the system prompt of the agent's next call. The leading
+// "a" puts the byte limit inside a three-byte character.
+func TestSummarizeNeverSplitsACharacter(t *testing.T) {
+	s := Summarize([]Message{{Role: "assistant", Content: "a" + strings.Repeat("日", 400)}}, 2000)
+	if !utf8.ValidString(s) {
+		t.Fatalf("summary is not valid UTF-8: %q", s)
+	}
+	if got := strings.Count(s, "日"); got != 299 {
+		t.Fatalf("kept %d characters of the line, want 299: the line cap is 300 characters", got)
+	}
+}
