@@ -41,8 +41,12 @@ func ClipWith(s string, n int, marker string) string {
 }
 
 // Line is Clip for text going into a single-row context — a table cell, a
-// session title, a status line. Newlines become spaces first, so a multi-line
-// value cannot break the row it is rendered into.
+// session title, a status line. Line breaks (CRLF, CR, LF) and tabs become
+// spaces first, so a multi-line or tabbed value cannot break the row it is
+// rendered into: a tab adds a column to a tabwriter table, and a lone CR sends
+// the cursor back over the start of the line.
 func Line(s string, n int) string {
-	return Clip(strings.ReplaceAll(s, "\n", " "), n)
+	return Clip(lineBreaks.Replace(s), n)
 }
+
+var lineBreaks = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ", "\t", " ")
