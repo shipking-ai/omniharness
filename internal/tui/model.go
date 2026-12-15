@@ -6,9 +6,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math/rand"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
@@ -17,6 +17,7 @@ import (
 	"omniharness/internal/combo"
 	"omniharness/internal/config"
 	"omniharness/internal/event"
+	"omniharness/internal/fault"
 	"omniharness/internal/gateway"
 	"omniharness/internal/policy"
 	"omniharness/internal/runtime"
@@ -65,15 +66,31 @@ type chatKind int
 const (
 	chatUser chatKind = iota
 	chatHarness
+	chatRoute
 	chatResult
 	chatError
+	chatTool
 )
+
+// toolRow is one tool call in the transcript: the call as a person reads it
+// and the result that hangs below it.
+type toolRow struct {
+	Tool   string // raw tool name from the event
+	Label  string // display form, e.g. "Bash(npm test)"
+	Output string
+	Status string // "", "completed" or "failed"
+	Err    string
+}
 
 // chatLine is one bubble in the chat thread.
 type chatLine struct {
 	Kind chatKind
 	Text string
 	Time string
+	// Working marks a route line that is the live spinner row rather than
+	// the past-tense summary it becomes when the turn ends.
+	Working bool
+	Tool    *toolRow
 }
 
 // modelStat aggregates one model's usage in the current session.
@@ -88,10 +105,18 @@ type modelStat struct {
 	Reason    string
 }
 
-// combosMsg carries the fetched account combos.
+// usageMsg carries the gateway headroom line, or nothing when it reported
+// no quota.
+type usageMsg struct{ Line string }
+
+// combosMsg carries the fetched account combos and catalog. The two errors
+// are kept apart: one group can be missing while the other answers, and the
+// picker must not offer a group the gateway did not give.
 type combosMsg struct {
 	AccountCombos []accountCombo
+	Catalog       []string
 	Err           error
+	CatalogErr    error
 }
 
 // providerInfo describes a connected provider.
@@ -178,18 +203,59 @@ type Model struct {
 	repairs        int
 	conversation   []chatLine
 	frame          int
-	stream         string
-	streamFull     string
-	streamIdx      int
-	// The finished answer is shown once. TaskCompleted carries it as an event
-	// and taskDoneMsg carries it again on the returned task, in either order;
-	// whichever arrives first shows it and the other is dropped. Showing both
-	// drew every answer twice.
-	resultShown   bool
-	pendingResult string
+	// turnStart is when the current prompt was sent, used for the route
+	// line's time when the gateway did not report a latency.
+	turnStart time.Time
+	// turnRouteIdx is the index in conversation of this turn's single route
+	// line, or -1 when there is none yet. The same row is the live spinner
+	// while working and the past-tense summary when the turn ends.
+	turnRouteIdx int
+	// turnAnswerIdx is the 1-based index in conversation of this turn's answer,
+	// or 0 when there is none yet. The completion event and the finished task
+	// both carry the answer; this keeps the second copy from being appended.
+	turnAnswerIdx int
+	// work is the spinner word and its past-tense partner for this turn. It
+	// is picked at random once per turn, so ticks only animate the glyph and
+	// clock.
+	work workWord
+	// turnTokensIn and turnTokensOut are the measured tokens for this turn,
+	// shown on the working row once a call has been measured and on the
+	// final summary line.
+	turnTokensIn  int64
+	turnTokensOut int64
+	// toolsExpanded shows every output line of collapsed tool results. Ctrl+O
+	// toggles it when there is something collapsed, otherwise it opens the
+	// model picker.
+	toolsExpanded bool
+	// Slash command menu: open while the prompt starts with / and the filter
+	// has no spaces. slashSel is the highlighted entry.
+	slashOpen       bool
+	slashSel        int
+	slashFilterLast string
+	// liveWorking is true while a model call for this turn is in flight: the
+	// route line shows a working marker until the reply lands.
+	liveWorking bool
+	// liveProvider is the provider named by the streamed reply as it arrives.
+	liveProvider string
+	// previewText is the model's reply as it arrives from a streamed call,
+	// shown while the call is still open. previewModel names who is writing.
+	previewText  string
+	previewModel string
 
-	// Model combo picker.
-	comboSel int
+	// Model picker: one list built from local presets, the account's combos
+	// and the gateway catalog, filtered by what is typed.
+	pickerSel    int
+	pickerFilter string
+	// pickedID is the id chosen on Enter. Setup reads it directly instead of
+	// inferring the choice from the current config, which can be stale.
+	pickedID string
+	// catalog is what /v1/models listed. combosErr and catalogErr mean the
+	// gateway did not answer for that group, so it contributes no entries.
+	catalog        []string
+	combosErr      bool
+	catalogErr     bool
+	catalogMatches int
+	catalogShown   int
 
 	// Connected providers and user's combos.
 	providers     []providerInfo
@@ -199,6 +265,14 @@ type Model struct {
 	modelStats  []modelStat
 	modelStatID map[string]int
 	lastModel   string
+	// The route the gateway named for the last reply: who answered, the
+	// strategy it applied and whether it fell back. Shown in the footer.
+	lastProvider string
+	lastStrategy string
+	lastAttempts int
+
+	// quotaLine is the gateway headroom line, when it reported one.
+	quotaLine string
 
 	// Control.
 	running      bool
@@ -234,28 +308,38 @@ type Model struct {
 type Styles struct {
 	base   lipgloss.Style
 	muted  lipgloss.Style
+	subtle lipgloss.Style
 	accent lipgloss.Style
 	ok     lipgloss.Style
 	err    lipgloss.Style
 	warn   lipgloss.Style
+	rule   lipgloss.Style
 	border lipgloss.Style
 	footer lipgloss.Style
 	title  lipgloss.Style
+	// Chat bubbles: the user's has a tint; the assistant's is a clean box.
+	userBubble      lipgloss.Style
+	assistantBubble lipgloss.Style
+	userBorder      lipgloss.Style
+	assistantBorder lipgloss.Style
+	// Markdown runs inside the assistant bubble.
+	bold       lipgloss.Style
+	italic     lipgloss.Style
+	inlineCode lipgloss.Style
+	heading    lipgloss.Style
+	bullet     lipgloss.Style
+	palette    palette
 }
 
 // New builds the TUI model.
 func New(cfg config.Config, rt *runtime.Runtime, configPath string) *Model {
+	styles := makeStyles(cfg.TUI.Color)
 	in := textinput.New()
 	in.Placeholder = "describe a task…"
-	// The footer draws the prompt mark; the input drawing its own as well read
-	// as "> > " on every frame.
-	in.Prompt = ""
+	in.Prompt = "❯ "
+	in.PromptStyle = styles.accent
+	in.PlaceholderStyle = styles.muted
 	in.CharLimit = 1000
-
-	convo := []chatLine{
-		{Kind: chatHarness, Text: "omniharness — agent orchestration for OmniRoute", Time: time.Now().Format("15:04:05")},
-		{Kind: chatHarness, Text: "describe a task below · Ctrl+O picks a model", Time: time.Now().Format("15:04:05")},
-	}
 
 	return &Model{
 		cfg:          cfg,
@@ -265,36 +349,70 @@ func New(cfg config.Config, rt *runtime.Runtime, configPath string) *Model {
 		input:        in,
 		inputFocused: false,
 		status:       task.StatusPending,
-		styles:       makeStyles(cfg.TUI.Color),
+		styles:       styles,
 		modelStatID:  map[string]int{},
-		conversation: convo,
+		turnRouteIdx: -1,
 	}
 }
 
 func makeStyles(color bool) Styles {
+	light, truecolor := detectTerminalTheme()
+	return makeStylesFor(light, truecolor, color)
+}
+
+// makeStylesFor builds the styles for an explicit theme, so tests can check
+// both truecolor variants and the 16-colour fallback without touching the
+// environment.
+func makeStylesFor(light, truecolor, color bool) Styles {
+	p := themePalette(light, truecolor)
 	if !color {
 		return Styles{
-			base:   lipgloss.NewStyle(),
-			muted:  lipgloss.NewStyle().Faint(true),
-			accent: lipgloss.NewStyle().Bold(true),
-			ok:     lipgloss.NewStyle().Bold(true),
-			err:    lipgloss.NewStyle().Bold(true),
-			warn:   lipgloss.NewStyle().Bold(true),
-			border: lipgloss.NewStyle().Padding(0, 1),
-			footer: lipgloss.NewStyle().Faint(true).Padding(0, 1),
-			title:  lipgloss.NewStyle().Bold(true),
+			base:            lipgloss.NewStyle(),
+			muted:           lipgloss.NewStyle().Faint(true),
+			subtle:          lipgloss.NewStyle().Faint(true),
+			accent:          lipgloss.NewStyle().Bold(true),
+			ok:              lipgloss.NewStyle().Bold(true),
+			err:             lipgloss.NewStyle().Bold(true),
+			warn:            lipgloss.NewStyle().Bold(true),
+			rule:            lipgloss.NewStyle().Faint(true),
+			border:          lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Padding(0, 1),
+			footer:          lipgloss.NewStyle().Faint(true).Padding(0, 1),
+			title:           lipgloss.NewStyle().Bold(true),
+			userBubble:      lipgloss.NewStyle(),
+			assistantBubble: lipgloss.NewStyle(),
+			userBorder:      lipgloss.NewStyle().Bold(true),
+			assistantBorder: lipgloss.NewStyle().Faint(true),
+			bold:            lipgloss.NewStyle().Bold(true),
+			italic:          lipgloss.NewStyle().Italic(true),
+			inlineCode:      lipgloss.NewStyle().Bold(true),
+			heading:         lipgloss.NewStyle().Bold(true),
+			bullet:          lipgloss.NewStyle().Bold(true),
+			palette:         p,
 		}
 	}
+	c := func(v string) lipgloss.Color { return lipgloss.Color(v) }
 	return Styles{
-		base:   lipgloss.NewStyle(),
-		muted:  lipgloss.NewStyle().Faint(true),
-		accent: lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("39")),
-		ok:     lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("42")),
-		err:    lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("203")),
-		warn:   lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("214")),
-		border: lipgloss.NewStyle().Border(lipgloss.NormalBorder()).BorderForeground(lipgloss.Color("240")).Padding(0, 1),
-		footer: lipgloss.NewStyle().Faint(true).Foreground(lipgloss.Color("244")).Padding(0, 1),
-		title:  lipgloss.NewStyle().Bold(true),
+		base:            lipgloss.NewStyle(),
+		muted:           lipgloss.NewStyle().Foreground(c(p.dim)),
+		subtle:          lipgloss.NewStyle().Foreground(c(p.subtle)),
+		accent:          lipgloss.NewStyle().Bold(true).Foreground(c(p.accent)),
+		ok:              lipgloss.NewStyle().Foreground(c(p.success)),
+		err:             lipgloss.NewStyle().Bold(true).Foreground(c(p.err)),
+		warn:            lipgloss.NewStyle().Bold(true).Foreground(c(p.warning)),
+		rule:            lipgloss.NewStyle().Foreground(c(p.rule)),
+		border:          lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(c(p.subtle)).Padding(0, 1),
+		footer:          lipgloss.NewStyle().Foreground(c(p.dim)).Padding(0, 1),
+		title:           lipgloss.NewStyle().Bold(true),
+		userBubble:      lipgloss.NewStyle().Background(c(p.userBg)).Foreground(c(p.userFg)),
+		assistantBubble: lipgloss.NewStyle(),
+		userBorder:      lipgloss.NewStyle().Background(c(p.userBg)).Foreground(c(p.accent)).Bold(true),
+		assistantBorder: lipgloss.NewStyle().Foreground(c(p.subtle)),
+		bold:            lipgloss.NewStyle().Bold(true),
+		italic:          lipgloss.NewStyle().Italic(true),
+		inlineCode:      lipgloss.NewStyle().Bold(true).Foreground(c(p.accent)),
+		heading:         lipgloss.NewStyle().Bold(true).Foreground(c(p.accent)),
+		bullet:          lipgloss.NewStyle().Bold(true).Foreground(c(p.accent)),
+		palette:         p,
 	}
 }
 
@@ -313,7 +431,7 @@ func (m *Model) startBoot() tea.Cmd {
 func (m *Model) refreshInterval() time.Duration {
 	ms := m.cfg.TUI.RefreshMS
 	if ms <= 0 {
-		ms = 100
+		ms = 120
 	}
 	if ms < 30 {
 		ms = 30
@@ -399,6 +517,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				m.providers = providers
 				m.accountCombos = accountCombos
+				m.combosErr = comboErr != nil
+				// The catalog is its own request: an older gateway can answer
+				// one and not the other.
+				if ids, err := m.rt.Gateway.ListCatalog(ctx); err == nil {
+					m.catalog, m.catalogErr = ids, false
+				} else {
+					m.catalog, m.catalogErr = nil, true
+				}
 				count := len(accountCombos)
 				if count > 0 {
 					return bootMsg{phase: 3, msg: fmt.Sprintf("loaded %d account combos, %d providers", count, len(providers))}
@@ -419,16 +545,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.bootDone = true
 		m.overlay = OverlayNone
 		m.inputFocused = true
-		return m, m.input.Focus()
+		return m, tea.Batch(m.input.Focus(), m.loadQuota())
+
+	case usageMsg:
+		m.quotaLine = msg.Line
+		return m, nil
 
 	case tickMsg:
 		m.frame++
-		if m.streamIdx < len(m.streamFull) {
-			m.streamIdx = advanceRunes(m.streamFull, m.streamIdx, 5)
-			m.stream = m.streamFull[:m.streamIdx]
-			if m.streamIdx >= len(m.streamFull) {
-				m.commitStream()
-			}
+		if m.liveWorking {
+			m.setTurnRoute(m.workingLine(), true)
 		}
 		if m.sessionID != "" {
 			if mm, err := telemetry.ForSession(m.rt.Store, m.sessionID); err == nil {
@@ -442,12 +568,25 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case combosMsg:
-		m.accountCombos = msg.AccountCombos
+		// A failed fetch empties its group rather than leaving the previous
+		// answer in place: the picker must never save an id that came from a
+		// gateway that is no longer answering.
 		if msg.Err != nil {
-			m.chat(chatError, "could not load account combos: "+msg.Err.Error())
+			m.accountCombos = nil
+			m.combosErr = true
+		} else {
+			m.accountCombos = msg.AccountCombos
+			m.combosErr = false
 		}
-		if m.comboSel >= len(m.accountCombos) {
-			m.comboSel = 0
+		if msg.CatalogErr != nil {
+			m.catalog = nil
+			m.catalogErr = true
+		} else if len(msg.Catalog) > 0 {
+			m.catalog = msg.Catalog
+			m.catalogErr = false
+		}
+		if m.pickerSel >= len(m.filteredEntries()) {
+			m.pickerSel = 0
 		}
 		return m, nil
 
@@ -476,9 +615,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.lastModel = ""
 		m.modelStats = nil
 		m.modelStatID = map[string]int{}
-		m.commitStream()
-		m.resultShown = false
-		m.pendingResult = ""
+		m.turnStart = time.Now()
+		m.turnRouteIdx = -1
+		m.turnAnswerIdx = 0
+		m.turnTokensIn = 0
+		m.turnTokensOut = 0
+		m.liveWorking = false
+		m.liveProvider = ""
 		return m, nil
 
 	case taskDoneMsg:
@@ -486,25 +629,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.cancel = nil
 		if msg.Task != nil {
 			m.status = msg.Task.Status
+			if msg.Task.Result != nil {
+				m.addAnswer(resultText(msg.Task))
+			}
 		} else if msg.Err != nil {
 			m.status = task.StatusFailed
+			m.chat(chatError, msg.Err.Error())
 		}
+		m.stopWorking()
 		m.refreshSessions()
-		// A failed task's text is its error, which TaskFailed already showed
-		// as one; only a completed task has an answer to show.
-		full := m.pendingResult
-		if msg.Task != nil && msg.Task.Status == task.StatusCompleted {
-			if t := resultText(msg.Task); t != "" {
-				full = t
-			}
-		}
-		if full != "" {
-			m.resultShown = true
-			m.streamFull = full
-			m.streamIdx = 0
-			m.stream = ""
-		}
-		m.pendingResult = ""
 		return m, nil
 
 	case sessionsMsg:
@@ -544,10 +677,68 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleOverlayKey(msg)
 	}
 
+	// Global shortcuts work with the prompt focused too: that is the home
+	// screen's state, and a shortcut that only works after Esc is not a
+	// shortcut anyone finds.
+	switch msg.String() {
+	case "ctrl+o", "ctrl+O":
+		// Expand collapsed tool output first: there is something on screen
+		// waiting for the key. With nothing collapsed it picks a model.
+		if m.hasCollapsibleTools() {
+			m.toolsExpanded = !m.toolsExpanded
+			return m, nil
+		}
+		return m, m.openPicker()
+	case "ctrl+a", "ctrl+A":
+		m.overlay = OverlaySessions
+		m.refreshSessions()
+		return m, nil
+	case "ctrl+k", "ctrl+K":
+		m.closeSlash()
+		m.keyInput = true
+		m.endpointInput = false
+		m.input.SetValue("")
+		m.input.Placeholder = "paste your OmniRoute API key (sk-…)"
+		m.inputFocused = true
+		return m, m.input.Focus()
+	case "ctrl+e", "ctrl+E":
+		m.closeSlash()
+		m.endpointInput = true
+		m.keyInput = false
+		m.input.SetValue(m.cfg.OmniRoute.Endpoint)
+		m.input.Placeholder = "OmniRoute endpoint URL (e.g. http://localhost:20128)"
+		m.inputFocused = true
+		return m, m.input.Focus()
+	case "ctrl+t", "ctrl+T":
+		// Diagnostics, not front-line: what this run can actually do, by
+		// capability rather than by tool name. Kept behind a key so the main
+		// view stays task/plan/action and does not become a dashboard.
+		m.overlay = OverlayCapabilities
+		return m, nil
+	case "?", "ctrl+/":
+		// On an empty prompt, ? opens help. Once something is typed, ? is a
+		// normal character in the question being typed.
+		if !m.inputFocused || strings.TrimSpace(m.input.Value()) == "" {
+			m.overlay = OverlayHelp
+			return m, nil
+		}
+	}
+
 	// Input mode.
 	if m.inputFocused {
 		switch msg.String() {
 		case "enter":
+			if m.slashOpen && !m.keyInput && !m.endpointInput {
+				cmd := strings.TrimSpace(m.input.Value())
+				entries := m.slashEntries()
+				if len(entries) > 0 && m.slashSel >= 0 && m.slashSel < len(entries) {
+					cmd = entries[m.slashSel].Name
+				}
+				m.input.SetValue("")
+				m.closeSlash()
+				m.inputFocused = false
+				return m, m.handleCommand(cmd)
+			}
 			val := strings.TrimSpace(m.input.Value())
 			if val == "" {
 				return m, nil
@@ -565,19 +756,47 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			return m, m.startTask(val)
 		case "esc":
+			if m.slashOpen {
+				m.input.SetValue("")
+				m.closeSlash()
+				return m, nil
+			}
 			m.inputFocused = false
 			m.keyInput = false
 			m.endpointInput = false
 			m.input.Placeholder = "describe a task…"
 			return m, nil
+		case "up", "ctrl+p":
+			if m.slashOpen && m.slashSel > 0 {
+				m.slashSel--
+				return m, nil
+			}
+			if m.slashOpen {
+				return m, nil
+			}
+			var cmd tea.Cmd
+			m.input, cmd = m.input.Update(msg)
+			return m, cmd
+		case "down", "ctrl+n":
+			if m.slashOpen {
+				if n := len(m.slashEntries()); m.slashSel < n-1 {
+					m.slashSel++
+				}
+				return m, nil
+			}
+			var cmd tea.Cmd
+			m.input, cmd = m.input.Update(msg)
+			return m, cmd
 		default:
 			var cmd tea.Cmd
 			m.input, cmd = m.input.Update(msg)
+			m.syncSlash()
 			return m, cmd
 		}
 	}
 
-	// Global shortcuts.
+	// Shortcuts that apply when the prompt does not have focus. Typing q, i
+	// or c in the prompt is text, not a command.
 	switch msg.String() {
 	case "ctrl+c", "q":
 		if m.running {
@@ -585,35 +804,6 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		return m, tea.Quit
-	case "ctrl+o", "ctrl+O":
-		m.overlay = OverlayModelPicker
-		m.comboSel = 0
-		return m, m.loadAccountCombos()
-	case "ctrl+a", "ctrl+A":
-		m.overlay = OverlaySessions
-		m.refreshSessions()
-		return m, nil
-	case "ctrl+k", "ctrl+K":
-		m.keyInput = true
-		m.input.SetValue("")
-		m.input.Placeholder = "paste your OmniRoute API key (sk-…)"
-		m.inputFocused = true
-		return m, m.input.Focus()
-	case "ctrl+e", "ctrl+E":
-		m.endpointInput = true
-		m.input.SetValue(m.cfg.OmniRoute.Endpoint)
-		m.input.Placeholder = "OmniRoute endpoint URL (e.g. http://localhost:20128)"
-		m.inputFocused = true
-		return m, m.input.Focus()
-	case "?", "ctrl+/":
-		m.overlay = OverlayHelp
-		return m, nil
-	case "ctrl+t", "ctrl+T":
-		// Diagnostics, not front-line: what this run can actually do, by
-		// capability rather than by tool name. Kept behind a key so the main
-		// view stays task/plan/action and does not become a dashboard.
-		m.overlay = OverlayCapabilities
-		return m, nil
 	case "i":
 		m.inputFocused = true
 		return m, m.input.Focus()
@@ -643,55 +833,52 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// loadQuota reads the gateway quota once, for the footer. A gateway that
+// reports none leaves the footer without the line: nothing is invented.
+func (m *Model) loadQuota() tea.Cmd {
+	rt := m.rt
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		providers, err := rt.Gateway.ListProviders(ctx)
+		if err != nil || len(providers) == 0 {
+			return usageMsg{}
+		}
+		rows := gateway.ScanUsage(ctx, rt.Gateway, providers, 2*time.Second, 16)
+		limits, _ := rt.Gateway.KeyLimits(ctx)
+		return usageMsg{Line: gateway.HeadroomAcross(rows, limits)}
+	}
+}
+
 func (m *Model) loadAccountCombos() tea.Cmd {
 	rt := m.rt
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
+		var msg combosMsg
 		combos, err := rt.Gateway.ListCombos(ctx)
 		if err != nil {
-			return combosMsg{Err: err}
-		}
-		accountCombos := make([]accountCombo, 0, len(combos))
-		for _, combo := range combos {
-			models := make([]string, 0, len(combo.Models))
-			for _, model := range combo.Models {
-				if model.Model != "" {
-					models = append(models, model.Model)
+			msg.Err = err
+		} else {
+			accountCombos := make([]accountCombo, 0, len(combos))
+			for _, combo := range combos {
+				models := make([]string, 0, len(combo.Models))
+				for _, model := range combo.Models {
+					if model.Model != "" {
+						models = append(models, model.Model)
+					}
 				}
+				accountCombos = append(accountCombos, accountCombo{Name: combo.Name, Strategy: combo.Strategy, Models: models, Default: combo.IsDefault})
 			}
-			accountCombos = append(accountCombos, accountCombo{Name: combo.Name, Strategy: combo.Strategy, Models: models, Default: combo.IsDefault})
+			msg.AccountCombos = accountCombos
 		}
-		return combosMsg{AccountCombos: accountCombos}
+		if ids, err := rt.Gateway.ListCatalog(ctx); err == nil {
+			msg.Catalog = ids
+		} else {
+			msg.CatalogErr = err
+		}
+		return msg
 	}
-}
-
-// handleModelPickerKey handles the model picker overlay.
-func (m *Model) handleModelPickerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	total := len(m.accountCombos)
-	switch msg.String() {
-	case "esc":
-		m.overlay = OverlayNone
-		return m, nil
-	case "up", "k":
-		if m.comboSel > 0 {
-			m.comboSel--
-		}
-		return m, nil
-	case "down", "j":
-		if m.comboSel < total-1 {
-			m.comboSel++
-		}
-		return m, nil
-	case "enter":
-		if m.comboSel < len(m.accountCombos) {
-			ac := m.accountCombos[m.comboSel]
-			m.overlay = OverlayNone
-			return m, m.applyCombo(ac.Name)
-		}
-		return m, nil
-	}
-	return m, nil
 }
 
 // handleSessionsKey handles the sessions overlay.
@@ -721,21 +908,19 @@ func (m *Model) handleSessionsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	switch msg.Type {
 	case tea.MouseLeft:
-		if msg.Y >= m.height-2 {
+		// The prompt box sits in the last five rows, above the status bar.
+		if msg.Y >= m.height-5 {
 			m.inputFocused = true
 			return m, m.input.Focus()
 		}
 	case tea.MouseWheelUp:
-		if m.overlay == OverlayModelPicker {
-			if m.comboSel > 0 {
-				m.comboSel--
-			}
+		if m.overlay == OverlayModelPicker && m.pickerSel > 0 {
+			m.pickerSel--
 		}
 	case tea.MouseWheelDown:
 		if m.overlay == OverlayModelPicker {
-			total := len(m.accountCombos)
-			if m.comboSel < total-1 {
-				m.comboSel++
+			if n := len(m.filteredEntries()); m.pickerSel < n-1 {
+				m.pickerSel++
 			}
 		}
 	}
@@ -768,24 +953,22 @@ func (m *Model) cancelTask() {
 	}
 }
 
+// applyCombo saves a choice that came from the picker. Its id is trusted: an
+// account combo is whatever the gateway named it ("free-stack" has no slash
+// and is still valid), while a hand-typed `/model` id is checked before it
+// gets here.
 func (m *Model) applyCombo(id string) tea.Cmd {
 	if id == "" {
 		return m.noteError(fmt.Errorf("empty model combo"))
 	}
-	if !combo.IsAuto(id) && !strings.Contains(id, "/") {
-		return m.noteError(fmt.Errorf("%s", combo.FormatError(id)))
-	}
 	m.cfg.Models.Default = id
-	m.comboSel = 0
+	m.pickerSel = 0
 	m.input.Placeholder = "describe a task…"
-	m.chat(chatHarness, "combo set: "+id+" — "+combo.Describe(id))
+	m.chat(chatHarness, "model set: "+id+" — "+combo.Describe(id))
 	if m.configPath != "" {
-		cfg, err := config.Load(m.configPath)
-		if err != nil {
-			return m.noteError(err)
-		}
-		cfg.Models.Default = id
-		if err := cfg.Save(m.configPath); err != nil {
+		// The same writer `stack set` uses, so the picker and the command
+		// cannot save different files for the same choice.
+		if err := config.SetDefaultModel(m.configPath, id); err != nil {
 			return m.noteError(err)
 		}
 	}
@@ -847,9 +1030,32 @@ func (m *Model) handleCommand(cmd string) tea.Cmd {
 		m.chat(chatHarness, fmt.Sprintf("Endpoint: %s | Model: %s | Budget: $%.2f", m.cfg.OmniRoute.Endpoint, m.cfg.Models.Default, m.cfg.Budgets.MaxCostUSD))
 	case "/model":
 		if len(args) > 1 {
-			return m.applyCombo(args[1])
+			id := args[1]
+			if !combo.IsAuto(id) && !strings.Contains(id, "/") {
+				return m.noteError(fmt.Errorf("%s", combo.FormatError(id)))
+			}
+			return m.applyCombo(id)
 		}
-		m.overlay = OverlayModelPicker
+		return m.openPicker()
+	case "/sessions":
+		m.overlay = OverlaySessions
+		m.refreshSessions()
+	case "/usage":
+		q := statusQuota(m.quotaLine)
+		if q == "" {
+			q = "the gateway did not report a quota"
+		}
+		if m.metrics.CostUSD > 0 {
+			q += fmt.Sprintf(" · $%.4f spent", m.metrics.CostUSD)
+		}
+		m.chat(chatHarness, "usage: "+q)
+	case "/clear":
+		m.conversation = nil
+		m.turnRouteIdx = -1
+		m.previewText = ""
+		m.previewModel = ""
+	case "/quit":
+		return tea.Quit
 	case "/status":
 		m.chat(chatHarness, fmt.Sprintf("Status: %s | Agents: %d | Combo: %s", m.status, len(m.agents), m.cfg.Models.Default))
 	case "/key":
@@ -920,62 +1126,100 @@ func (m *Model) applyEvent(e event.Event) {
 		decode(e, &d)
 		m.prompt = d.Prompt
 		m.chat(chatUser, truncate(d.Prompt, 500))
+		m.turnStart = time.Now()
+		m.turnRouteIdx = -1
+		m.turnAnswerIdx = 0
+		m.turnTokensIn = 0
+		m.turnTokensOut = 0
+		m.work = pickWorkWord()
+		m.liveProvider = ""
+		m.liveWorking = true
+		m.setTurnRoute(m.workingLine(), true)
 	case event.StrategySelected:
 		var d event.StrategySelectedData
 		decode(e, &d)
 		m.strategy = d.Strategy
 		m.strategyReason = d.Reason
 		m.steps = d.Steps
-		m.chat(chatHarness, "strategy: "+d.Strategy+" — "+d.Reason)
+		m.internal("strategy: " + d.Strategy + " — " + d.Reason)
 	case event.AgentCreated:
 		var d event.AgentCreatedData
 		decode(e, &d)
 		m.agents = append(m.agents, agentRow{ID: shortID(e.AgentID), Role: d.Role, Model: d.Model, State: "created"})
-		m.chat(chatHarness, "agent ready · "+d.Role+" ("+d.Model+")")
+		m.internal("agent ready · " + d.Role + " (" + d.Model + ")")
 	case event.AgentUpdated, event.AgentCompleted, event.AgentFailed, event.AgentCancelled, event.AgentPaused:
 		var d event.AgentStateData
 		decode(e, &d)
 		m.upsertAgent(e.AgentID, d)
+	case event.ModelDelta:
+		var d event.ModelDeltaData
+		decode(e, &d)
+		m.previewModel = d.Model
+		m.previewText += d.Text
+		if d.Model != "" {
+			m.lastModel = d.Model
+		}
+		if d.Provider != "" {
+			m.lastProvider = d.Provider
+			m.liveProvider = d.Provider
+		}
+		m.liveWorking = true
+		m.setTurnRoute(m.workingLine(), true)
 	case event.ModelResponded:
 		var d event.ModelRespondedData
 		decode(e, &d)
+		m.previewText = ""
+		m.previewModel = ""
+		m.turnTokensIn += d.TokensIn
+		m.turnTokensOut += d.TokensOut
 		if m.metrics.ModelCalls == 0 {
 			m.metrics = telemetry.SessionMetrics{}
 		}
 		m.lastModel = d.Model
+		m.lastProvider = d.Provider
+		m.lastStrategy = d.Strategy
+		m.lastAttempts = d.Attempts
+		if d.Provider != "" {
+			m.liveProvider = d.Provider
+		}
 		m.recordModelStat(d.Model, func(s *modelStat) {
 			s.TokensIn += d.TokensIn
 			s.TokensOut += d.TokensOut
 			s.Cost += d.CostUSD
 			s.LastState = "ok"
 		})
-		m.chat(chatHarness, modelReplyLine(d))
+		m.liveWorking = false
+		m.setTurnRoute(m.summaryLine(), false)
+		m.internal(replyLine(d))
 	case event.RepairStarted:
 		var d event.RepairData
 		decode(e, &d)
 		m.repairs++
-		m.chat(chatHarness, fmt.Sprintf("repair #%d — %s", d.Attempt, d.Strategy))
+		m.internal(fmt.Sprintf("repair #%d — %s", d.Attempt, d.Strategy))
 	case event.TaskCompleted:
 		var d event.TaskCompletedData
 		decode(e, &d)
 		m.status = task.StatusCompleted
-		if d.Summary != "" && !m.resultShown {
-			m.prompt = d.Summary
-			if m.running {
-				// The returned task may carry the full text; wait for it.
-				m.pendingResult = d.Summary
-			} else {
-				m.resultShown = true
-				m.chat(chatResult, d.Summary)
-			}
+		// The event summary is shortened for progress lines; Output carries
+		// the whole answer. Show the longer one, never the shortened copy.
+		text := d.Output
+		if len(d.Summary) > len(text) {
+			text = d.Summary
 		}
+		if text != "" {
+			m.prompt = text
+			m.addAnswer(text)
+		}
+		m.stopWorking()
 	case event.TaskFailed:
 		var d event.TaskFailedData
 		decode(e, &d)
 		m.status = task.StatusFailed
+		m.stopWorking()
 		m.chat(chatError, "task failed: "+truncate(d.Error, 300))
 	case event.TaskCancelled:
 		m.status = task.StatusCancelled
+		m.stopWorking()
 		m.chat(chatHarness, "task cancelled")
 	case event.TaskStarted:
 		var d event.TaskStateData
@@ -985,6 +1229,10 @@ func (m *Model) applyEvent(e event.Event) {
 		var d event.ModelRequestedData
 		decode(e, &d)
 		m.lastModel = d.Model
+		if d.Provider != "" {
+			m.lastProvider = d.Provider
+			m.liveProvider = d.Provider
+		}
 		m.recordModelStat(d.Model, func(s *modelStat) {
 			s.Calls++
 			s.LastState = "requested"
@@ -993,10 +1241,12 @@ func (m *Model) applyEvent(e event.Event) {
 			}
 		})
 		if d.Reason != "" {
-			m.chat(chatHarness, "model request "+d.Model+" ("+d.Reason+")")
+			m.internal("model request " + d.Model + " (" + d.Reason + ")")
 		} else {
-			m.chat(chatHarness, "model request "+d.Model)
+			m.internal("model request " + d.Model)
 		}
+		m.liveWorking = true
+		m.setTurnRoute(m.workingLine(), true)
 	case event.ModelFailed:
 		var d event.ModelFailedData
 		decode(e, &d)
@@ -1005,19 +1255,27 @@ func (m *Model) applyEvent(e event.Event) {
 			s.Failures++
 			s.LastState = "failed"
 		})
+		m.stopWorking()
 		m.chat(chatError, "model failed "+d.Model+": "+truncate(d.Error, 200))
 	case event.ToolRequested:
 		var d event.ToolRequestedData
 		decode(e, &d)
-		m.chat(chatHarness, "tool "+d.Tool+" ["+d.Risk+"]")
+		m.internal("tool " + d.Tool + " [" + d.Risk + "]")
+		m.addToolRow(&toolRow{Tool: d.Tool, Label: toolCallLabel(d)})
+	case event.ToolCompleted:
+		var d event.ToolFinishedData
+		decode(e, &d)
+		m.finishTool(d.Tool, d.Status, d.Output, d.Error)
 	case event.ToolFailed:
 		var d event.ToolFailedData
 		decode(e, &d)
-		m.chat(chatError, "tool failed "+d.Tool+": "+truncate(d.Error, 160))
+		if !m.finishTool(d.Tool, "failed", d.Output, d.Error) {
+			m.chat(chatError, "tool failed "+d.Tool+": "+truncate(d.Error, 160))
+		}
 	case event.EvaluationComplete:
 		var d event.EvaluationCompletedData
 		decode(e, &d)
-		m.chat(chatHarness, "verified: "+d.Evaluator+" -> "+d.Outcome)
+		m.internal("verified: " + d.Evaluator + " -> " + d.Outcome)
 	case event.ProviderLost:
 		// A provider dying mid-run narrows what the agent can still do. It
 		// does not fail the task, so nothing else stops to say so — which is
@@ -1037,11 +1295,12 @@ func resultText(t *task.Task) string {
 		return ""
 	}
 	if t.Result != nil {
-		if t.Result.Summary != "" {
-			return t.Result.Summary
+		text := t.Result.Summary
+		if len(t.Result.Output) > len(text) {
+			text = t.Result.Output
 		}
-		if t.Result.Output != "" {
-			return t.Result.Output
+		if text != "" {
+			return text
 		}
 	}
 	return t.Error
@@ -1060,29 +1319,248 @@ func (m *Model) recordModelStat(id string, mutate func(*modelStat)) {
 	mutate(&m.modelStats[idx])
 }
 
-// commitStream moves a finished (or interrupted) answer animation into the
-// conversation, where it stays. Left in the stream fields, it vanished the
-// moment the next task started.
-func (m *Model) commitStream() {
-	if m.streamFull != "" {
-		m.chat(chatResult, m.streamFull)
+// internal adds a diagnostic line to the transcript only when verbose is on
+// (--verbose or OMNIHARNESS_DEBUG=1). The default transcript stays the
+// prompt, one route line and the answer.
+func (m *Model) internal(text string) {
+	if fault.Verbose() {
+		m.chat(chatHarness, text)
 	}
-	m.streamFull = ""
-	m.stream = ""
-	m.streamIdx = 0
 }
 
-// advanceRunes moves a byte offset forward by n runes, never landing inside a
-// multi-byte character.
-func advanceRunes(s string, from, n int) int {
-	i := from
-	for ; n > 0 && i < len(s); n-- {
-		_, size := utf8.DecodeRuneInString(s[i:])
-		i += size
+// addAnswer puts the answer in the transcript once. A turn can deliver the
+// same text twice — the completion event and the finished task — and the
+// completion event may carry a shortened summary; the longer text wins and
+// the copy is replaced, never repeated.
+func (m *Model) addAnswer(text string) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return
 	}
-	return i
+	if m.turnAnswerIdx > 0 && m.turnAnswerIdx-1 < len(m.conversation) {
+		i := m.turnAnswerIdx - 1
+		c := &m.conversation[i]
+		if c.Kind == chatResult {
+			old := strings.TrimSpace(c.Text)
+			if old == text {
+				return
+			}
+			// A completion event can arrive with a shortened summary that ends in
+			// an ellipsis. The full task result must replace it, not be ignored.
+			prefix := strings.TrimSuffix(old, "…")
+			if len(text) >= len(old) && (strings.HasPrefix(text, old) || strings.HasPrefix(text, prefix)) {
+				c.Text = text
+			}
+			return
+		}
+	}
+	m.chat(chatResult, text)
+	m.turnAnswerIdx = len(m.conversation)
 }
 
+// setTurnRoute keeps at most one route line for the current turn: it updates
+// the line in place (and whether it is the live spinner or the past-tense
+// summary), removes it when text is empty, and inserts it before an answer
+// that is already present.
+func (m *Model) setTurnRoute(text string, working bool) {
+	has := m.turnRouteIdx >= 0 && m.turnRouteIdx < len(m.conversation) && m.conversation[m.turnRouteIdx].Kind == chatRoute
+	if text == "" {
+		if has {
+			m.conversation = append(m.conversation[:m.turnRouteIdx], m.conversation[m.turnRouteIdx+1:]...)
+			if m.turnAnswerIdx-1 > m.turnRouteIdx {
+				m.turnAnswerIdx--
+			}
+			m.turnRouteIdx = -1
+		}
+		return
+	}
+	if has {
+		m.conversation[m.turnRouteIdx].Text = text
+		m.conversation[m.turnRouteIdx].Working = working
+		return
+	}
+	at := len(m.conversation)
+	if at > 0 && m.conversation[at-1].Kind == chatResult {
+		at--
+	}
+	m.conversation = append(m.conversation, chatLine{})
+	copy(m.conversation[at+1:], m.conversation[at:])
+	m.conversation[at] = chatLine{Kind: chatRoute, Text: text, Working: working}
+	if m.turnAnswerIdx-1 >= at {
+		m.turnAnswerIdx++
+	}
+	m.turnRouteIdx = at
+}
+
+// workWord is one spinner word and its past-tense partner for the finished
+// summary.
+type workWord struct {
+	Gerund string
+	Past   string
+}
+
+// workWords is the spinner vocabulary: enough variety that a turn does not
+// read like the last one. Every past-tense word is regular so the finished
+// line stays grammatical.
+var workWords = []workWord{
+	{"Pondering", "Pondered"},
+	{"Thinking", "Thought"},
+	{"Noodling", "Noodled"},
+	{"Scheming", "Schemed"},
+	{"Brewing", "Brewed"},
+	{"Cogitating", "Cogitated"},
+	{"Mulling", "Mulled"},
+	{"Churning", "Churned"},
+	{"Tinkering", "Tinkered"},
+	{"Ruminating", "Ruminated"},
+	{"Marinating", "Marinated"},
+	{"Crunching", "Crunched"},
+	{"Weaving", "Weaved"},
+	{"Conjuring", "Conjured"},
+	{"Synthesizing", "Synthesized"},
+	{"Distilling", "Distilled"},
+	{"Reasoning", "Reasoned"},
+	{"Perusing", "Perused"},
+	{"Plotting", "Plotted"},
+	{"Sculpting", "Sculpted"},
+	{"Whirring", "Whirred"},
+	{"Computing", "Computed"},
+	{"Percolating", "Percolated"},
+	{"Musing", "Mused"},
+	{"Puzzling", "Puzzled"},
+	{"Crafting", "Crafted"},
+	{"Hatching", "Hatched"},
+}
+
+// pickWorkWord chooses the turn's word at random.
+func pickWorkWord() workWord {
+	if len(workWords) == 0 {
+		return workWord{}
+	}
+	return workWords[rand.Intn(len(workWords))]
+}
+
+// workingLine is the one accent spinner row shown while the turn runs:
+// a whimsical gerund and a dim detail with the clock, plus measured tokens
+// once any call has reported them.
+func (m *Model) workingLine() string {
+	gerund := m.work.Gerund
+	if gerund == "" {
+		gerund = "Pondering"
+	}
+	head := m.spinner() + " " + gerund + "…"
+	detail := "(esc to interrupt · " + formatWorkDuration(m.turnDuration(0))
+	if total := m.turnTokensIn + m.turnTokensOut; total > 0 {
+		detail += " · " + formatTokens(total) + " tokens"
+	}
+	detail += ")"
+	return head + " " + detail
+}
+
+// summaryLine is the past-tense line that takes the spinner's place when the
+// turn ends: elapsed time and the measured tokens.
+func (m *Model) summaryLine() string {
+	verb := m.work.Past
+	if verb == "" {
+		verb = "Worked"
+	}
+	line := "✻ " + verb + " for " + formatWorkDuration(m.turnDuration(0))
+	model := m.lastModel
+	if model == "" {
+		model = m.cfg.Models.Default
+	}
+	if model != "" {
+		line += " · " + model
+	}
+	if m.turnTokensIn > 0 || m.turnTokensOut > 0 {
+		line += " · " + formatTokens(m.turnTokensIn) + " in · " + formatTokens(m.turnTokensOut) + " out"
+	}
+	return line
+}
+
+// turnDuration is the reply time: what the gateway measured, or the turn's
+// own clock when it reported none.
+func (m *Model) turnDuration(latency time.Duration) time.Duration {
+	if latency > 0 {
+		return latency
+	}
+	if !m.turnStart.IsZero() {
+		return time.Since(m.turnStart)
+	}
+	return 0
+}
+
+// formatWorkDuration prints a turn duration in whole seconds: "38s", or
+// "1m05s" past a minute.
+func formatWorkDuration(d time.Duration) string {
+	secs := int(d.Seconds())
+	if secs < 0 {
+		secs = 0
+	}
+	if secs < 60 {
+		return fmt.Sprintf("%ds", secs)
+	}
+	if secs < 3600 {
+		return fmt.Sprintf("%dm%02ds", secs/60, secs%60)
+	}
+	return fmt.Sprintf("%dh%02dm", secs/3600, (secs%3600)/60)
+}
+
+// stopWorking ends the working marker. The spinner row becomes the past-tense
+// summary in the same place, so the route line is printed once.
+func (m *Model) stopWorking() {
+	if m.liveWorking {
+		m.liveWorking = false
+		m.setTurnRoute(m.summaryLine(), false)
+	}
+}
+
+// addToolRow appends one tool call to the transcript, keeping the same cap
+// as chat lines.
+func (m *Model) addToolRow(row *toolRow) {
+	m.appendLine(chatLine{Kind: chatTool, Tool: row})
+}
+
+// finishTool attaches a result to the pending call with that tool name.
+// It reports whether a pending row was found.
+func (m *Model) finishTool(name, status, output, errText string) bool {
+	if status == "" {
+		status = "completed"
+	}
+	for i := len(m.conversation) - 1; i >= 0; i-- {
+		c := &m.conversation[i]
+		if c.Kind != chatTool || c.Tool == nil {
+			continue
+		}
+		if c.Tool.Tool != name || c.Tool.Status != "" {
+			continue
+		}
+		c.Tool.Status = status
+		c.Tool.Output = output
+		c.Tool.Err = errText
+		return true
+	}
+	return false
+}
+
+// hasCollapsibleTools reports whether any tool result has extra lines folded
+// behind the ctrl+o hint.
+func (m *Model) hasCollapsibleTools() bool {
+	for _, c := range m.conversation {
+		if c.Kind != chatTool || c.Tool == nil {
+			continue
+		}
+		if toolOutputLines(c.Tool) > 1 {
+			return true
+		}
+	}
+	return false
+}
+
+// replyLine is one reply as verbose mode shows it: the model, the route the
+// gateway named, the token counts in readable form and a cost only when one
+// was measured. A "$0.0000" for an unpriced reply reads as "this call was
+// free".
 // modelReplyLine describes one model reply. A cost of zero is left out: the
 // store sums an unreported cost as zero, and "$0.0000" reads as "free".
 func modelReplyLine(d event.ModelRespondedData) string {
@@ -1093,13 +1571,63 @@ func modelReplyLine(d event.ModelRespondedData) string {
 	return line + ")"
 }
 
+func replyLine(d event.ModelRespondedData) string {
+	line := "model reply " + d.Model
+	if d.Provider != "" {
+		line += " via " + d.Provider
+	}
+	if d.Strategy != "" {
+		line += " · " + d.Strategy
+	}
+	if d.Attempts > 1 {
+		line += fmt.Sprintf(" · fallback ×%d", d.Attempts)
+	}
+	line += " · " + formatTokens(d.TokensIn) + " in · " + formatTokens(d.TokensOut) + " out"
+	if d.CostUSD > 0 {
+		line += fmt.Sprintf(" · $%.4f", d.CostUSD)
+	}
+	return line
+}
+
+// formatTokens prints a token count the way a person reads it: 1600 is
+// "1.6k", 79 is "79".
+func formatTokens(n int64) string {
+	switch {
+	case n >= 1_000_000:
+		return strings.TrimSuffix(fmt.Sprintf("%.1fM", float64(n)/1_000_000), ".0")
+	case n >= 1_000:
+		return strings.TrimSuffix(fmt.Sprintf("%.1fk", float64(n)/1_000), ".0")
+	default:
+		return fmt.Sprintf("%d", n)
+	}
+}
+
 func (m *Model) chat(k chatKind, text string) {
 	if text == "" {
 		return
 	}
-	m.conversation = append(m.conversation, chatLine{Kind: k, Text: text, Time: time.Now().Format("15:04:05")})
+	m.appendLine(chatLine{Kind: k, Text: text, Time: time.Now().Format("15:04:05")})
+}
+
+// appendLine adds a transcript line and keeps the rolling cap, keeping the
+// turn's route index pointing at its row.
+func (m *Model) appendLine(l chatLine) {
+	m.conversation = append(m.conversation, l)
 	if len(m.conversation) > 400 {
-		m.conversation = m.conversation[len(m.conversation)-400:]
+		cut := len(m.conversation) - 400
+		m.conversation = m.conversation[cut:]
+		if m.turnRouteIdx >= 0 {
+			m.turnRouteIdx -= cut
+			if m.turnRouteIdx < 0 {
+				m.turnRouteIdx = -1
+			}
+		}
+		if m.turnAnswerIdx > 0 {
+			m.turnAnswerIdx -= cut
+			if m.turnAnswerIdx < 1 {
+				m.turnAnswerIdx = 0
+			}
+		}
 	}
 }
 

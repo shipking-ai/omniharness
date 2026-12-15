@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+
+	"omniharness/internal/fault"
 )
 
 // Config is the root configuration document.
@@ -250,7 +252,7 @@ func Default() Config {
 		},
 		TUI: TUI{
 			Color:     true,
-			RefreshMS: 100,
+			RefreshMS: 120,
 		},
 		Benchmark: Benchmark{
 			Iterations: 3,
@@ -275,10 +277,12 @@ func Load(path string) (Config, error) {
 			}
 		}
 		if err := toml.Unmarshal(data, &cfg); err != nil {
-			return cfg, fmt.Errorf("parse config %s: %w", path, err)
+			return cfg, fault.Wrap(err, fmt.Sprintf("the config at %s is not valid TOML", path),
+				"fix the file or delete it, then run `omniharness setup`")
 		}
 		if err := cfg.Validate(); err != nil {
-			return cfg, fmt.Errorf("invalid config %s: %w", path, err)
+			return cfg, fault.Wrap(err, fmt.Sprintf("the config at %s has a value this build cannot use", path),
+				"fix the file or delete it, then run `omniharness setup`")
 		}
 	}
 	cfg.applyEnv()
@@ -373,9 +377,15 @@ func (c *Config) Validate() error {
 	return nil
 }
 
+// validModelRef accepts a provider/model id, an auto/* routing combo, or a
+// bare account combo name such as "free-stack". OmniRoute lets a user name a
+// combo without a slash, and the picker offers those names as real choices;
+// rejecting them here made setup write a config its own loader refused.
 func validModelRef(m string) bool {
-	i := strings.Index(m, "/")
-	return i > 0 && i < len(m)-1
+	if m == "" || strings.ContainsAny(m, " \t\r\n") {
+		return false
+	}
+	return !strings.HasPrefix(m, "/") && !strings.HasSuffix(m, "/") && !strings.Contains(m, "//")
 }
 
 func validCapability(c string) bool {
@@ -412,6 +422,20 @@ func (c *Config) applyEnv() {
 }
 
 // DefaultPath returns the conventional config file location.
+// SetDefaultModel sets [models] default in the file at path and saves it.
+//
+// It is the one writer the TUI picker and `stack set` share: two writers with
+// their own copy of "load, set, save" is how a choice saved from one place
+// fails to be the choice the other shows.
+func SetDefaultModel(path, id string) error {
+	cfg, err := Load(path)
+	if err != nil {
+		return err
+	}
+	cfg.Models.Default = id
+	return cfg.Save(path)
+}
+
 func DefaultPath() string {
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".omniharness.toml")

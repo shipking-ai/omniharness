@@ -1,0 +1,73 @@
+{
+  "plan": "Copilot Free",
+  "tokenBasedBilling": true,
+  "resetDate": "2027-01-01",
+  "quotas": {
+    "chat": {
+      "used": 0,
+      "total": 200,
+      "remaining": 200,
+      "remainingPercentage": 100,
+      "resetAt": "2027-01-01T00:00:00.000Z",
+      "unlimited": false
+    },
+    "completions": {
+      "used": 0,
+      "total": 2000,
+      "remaining": 2000,
+      "remainingPercentage": 100,
+      "resetAt": "2027-01-01T00:00:00.000Z",
+      "unlimited": false
+    },
+    "ai_credits": {
+      "used": 0,
+      "total": 0,
+      "unlimited": true,
+      "resetAt": "2027-01-01T00:00:00.000Z",
+      "displayName": "AI Credits",
+      "creditsUsed": 0,
+      "fractionReported": false
+    }
+  },
+  "speed": {
+    "avgTps": 11.66,
+    "lastTps": 15.29,
+    "medianTps": 9.75,
+    "avgTtftMs": 951,
+    "samples": 4,
+    "byModel": [
+      {
+        "model": "gpt-4o-2024-08-06",
+        "avgTps": 15.29,
+        "lastTps": 15.29,
+        "medianTps": 15.29,
+        "avgTtftMs": 981,
+        "samples": 1
+      },
+      {
+        "model": "gpt-4o-mini-2024-07-18",
+        "avgTps": 24.57,
+        "lastTps": 24.57,
+        "medianTps": 24.57,
+        "avgTtftMs": 936,
+        "samples": 1
+      },
+      {
+        "model": "gpt-4o-mini",
+        "avgTps": 4.22,
+        "lastTps": 4.22,
+        "medianTps": 4.22,
+        "avgTtftMs": 711,
+        "samples": 1
+      },
+      {
+        "model": "gpt-4o-2024-11-20",
+        "avgTps": 2.55,
+        "lastTps": 2.55,
+        "medianTps": 2.55,
+        "avgTtftMs": 1175,
+        "samples": 1
+      }
+    ]
+  }
+}

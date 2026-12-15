@@ -26,8 +26,12 @@ import (
 func newModelsCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "models",
-		Short: "Inspect OmniRoute providers and models",
-		Args:  cobra.NoArgs,
+		Short: "List the providers and the models your gateway offers",
+		Example: `  omniharness models
+
+Prints the endpoint, each provider and its status, then the models of the
+first provider that answers. Needs an OmniRoute key.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, err := loadConfig()
 			if err != nil {
@@ -47,7 +51,7 @@ func newModelsCmd() *cobra.Command {
 				if errors.As(err, &ge) && ge.Kind == gateway.KindAuth {
 					return fmt.Errorf("list providers requires an OmniRoute API key; set OMNIROUTE_API_KEY (see `omniharness doctor`)")
 				}
-				return fmt.Errorf("list providers: %w", err)
+				return gatewayFault(err, "", cfg.OmniRoute.Endpoint)
 			}
 			fmt.Printf("OmniRoute endpoint: %s\n", cfg.OmniRoute.Endpoint)
 			if len(providers) == 0 {
@@ -82,16 +86,35 @@ func newModelsCmd() *cobra.Command {
 }
 
 func newDoctorCmd() *cobra.Command {
-	var jsonOut bool
+	var jsonOut, fix bool
 	cmd := &cobra.Command{
 		Use:   "doctor",
-		Short: "Run diagnostics on the installation",
-		Args:  cobra.NoArgs,
+		Short: "Check the install and say what to fix",
+		Long: `Checks the config, the data directory, the toolchain, the endpoint and the
+key, then names the one command that fixes anything that failed.
+
+Without --fix it changes nothing. With --fix it prints every change it would
+make, asks, and writes only after you say yes. It never starts a run and never
+spends money.`,
+		Args: cobra.NoArgs,
+		Example: `  omniharness doctor
+  omniharness doctor --fix
+  omniharness doctor --json`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, err := loadConfig()
 			if err != nil {
 				return err
 			}
+			if fix {
+				// --fix is its own command, not a mode of the report: it decides,
+				// asks, writes and stops. Everything below it only reads.
+				return runDoctorFix(cmd.Context(), cfg, configPath(), os.Stdin, os.Stdout, rootOpts.Yes)
+			}
+			// The same shape every other block in this product has: a plain
+			// heading, then one row per check with the word first in a fixed
+			// column. No rule, no frame, no colour — this output is read in a
+			// terminal, a pipe and a log file alike.
+			fmt.Println("doctor")
 			results := []diagResult{}
 			record := func(name, level, detail string) {
 				results = append(results, diagResult{Name: name, OK: level != "FAIL", Level: level, Detail: detail})
@@ -121,15 +144,13 @@ func newDoctorCmd() *cobra.Command {
 			} else {
 				check("config validation", true, "valid")
 			}
-			if _, err := os.Stat(cfg.Persistence.Dir); err == nil {
-				check("persistence dir", true, cfg.Persistence.Dir)
-			} else {
-				if err := os.MkdirAll(cfg.Persistence.Dir, 0o755); err != nil {
-					check("persistence dir", false, err.Error())
-				} else {
-					check("persistence dir", true, cfg.Persistence.Dir+" (created)")
-				}
-			}
+			// A report that creates a directory is not a report. This used to
+			// mkdir here, which meant `doctor` wrote to disk on what every
+			// caller reads as a read-only check, and on a machine where the
+			// directory could not be made it reported an install fault nobody
+			// asked it to repair.
+			d := persistenceDirCheck(cfg.Persistence.Dir)
+			record(d.Name, d.Level, d.Detail)
 
 			// Releases ship prebuilt binaries, so Go is not a requirement for
 			// running or updating one — only for building from a checkout.
@@ -153,60 +174,9 @@ func newDoctorCmd() *cobra.Command {
 				defer rt.Close()
 			}
 
-			// OmniRoute's /v1/models can take tens of seconds to rebuild its
-			// catalog after idle (observed >25s), so give the probe real budget
-			// instead of misreporting a live server as unreachable.
-			ctx, cancel := context.WithTimeout(cmd.Context(), 45*time.Second)
-			defer cancel()
-			diag := rt.Gateway.Diagnose(ctx)
-
-			// Endpoint reachability, independent of auth.
-			switch diag.State {
-			case gateway.AuthUnreachable:
-				check("omniroute endpoint", false, fmt.Sprintf("%s unreachable (%s)", cfg.OmniRoute.Endpoint, diag.Detail))
-			default:
-				check("omniroute endpoint", true, fmt.Sprintf("%s reachable (HTTP %d)", cfg.OmniRoute.Endpoint, diag.Status))
-			}
-
-			// Authentication status. The credential itself is never printed:
-			// only whether one is set (masked to its last 4 characters, the
-			// same convention OmniRoute's own logs use) and the verdict.
-			keyMask := "not set"
-			if cfg.OmniRoute.APIKey != "" {
-				keyMask = "key_" + last4(cfg.OmniRoute.APIKey)
-			}
-			authOK := diag.State == gateway.AuthOK || diag.State == gateway.AuthNotRequired
-			check("omniroute auth", authOK, fmt.Sprintf("%s [%s] (%s)", authLabel(diag.State), keyMask, diag.Detail))
-
-			// OmniRoute's own live routing-quality snapshot — not a table this
-			// codebase maintains, the gateway's actual confidence-adjusted read
-			// on the providers it has been routing through. A quiet skip on an
-			// older gateway that predates the endpoint (ExplainRouting returns
-			// nil, nil for that), a warning rather than a failure on anything
-			// else, because this is a diagnostic extra, not a core guarantee.
-			if authOK {
-				explain, err := rt.Gateway.ExplainRouting(ctx, 100)
-				if err != nil {
-					warn("omniroute routing quality", false, "", err.Error())
-				} else if explain != nil {
-					degraded, cold := 0, 0
-					for _, q := range explain.Quality {
-						switch q.Classification {
-						case gateway.QualityDegraded:
-							degraded++
-						case gateway.QualityCold:
-							cold++
-						}
-					}
-					// A degraded upstream provider is worth surfacing, not a
-					// reason to fail doctor: it says something about the
-					// gateway's fleet, not about whether this install works.
-					okDetail := fmt.Sprintf("%s tracked, none degraded", count(len(explain.Quality), "model"))
-					warnDetail := fmt.Sprintf("%s tracked, %s degraded, %s untested",
-						count(len(explain.Quality), "model"), count(degraded, "model"), count(cold, "model"))
-					warn("omniroute routing quality", degraded == 0, okDetail, warnDetail)
-				}
-			}
+			// Every gateway line lives in one place, so the CLI and the tests read
+			// the same checks. None of them calls a model.
+			gatewayChecks(cmd.Context(), cfg, rt.Gateway, check, warn)
 
 			g, err := telemetry.Global(rt.Store)
 			if err == nil {
@@ -239,12 +209,13 @@ func newDoctorCmd() *cobra.Command {
 				fmt.Println(string(b))
 			}
 			if failures > 0 {
-				return fmt.Errorf("%d checks failed", failures)
+				return fmt.Errorf("%d checks failed; each FAIL line above names the fix", failures)
 			}
 			return nil
 		},
 	}
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "print results as JSON")
+	cmd.Flags().BoolVar(&fix, "fix", false, "offer to write the config, create the data directory and pick a combo that works")
 	return cmd
 }
 
@@ -292,13 +263,19 @@ func authLabel(s gateway.AuthState) string {
 func newConfigCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "config",
-		Short: "Manage configuration",
+		Short: "Read or write the configuration file",
+		Example: `  omniharness config show
+  omniharness config init`,
+		Long: `Show the settings this install will actually use, or write a starting file
+that you can edit by hand. The key is never printed.`,
+		Args: cobra.NoArgs,
 	}
 	cmd.AddCommand(
 		&cobra.Command{
-			Use:   "show",
-			Short: "Show the effective configuration",
-			Args:  cobra.NoArgs,
+			Use:     "show",
+			Short:   "Print the settings this run would use, with the key hidden",
+			Example: `  omniharness config show`,
+			Args:    cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, args []string) error {
 				cfg, err := loadConfig()
 				if err != nil {
@@ -311,14 +288,14 @@ func newConfigCmd() *cobra.Command {
 			},
 		},
 		&cobra.Command{
-			Use:   "init",
-			Short: "Write a default config file to ~/.omniharness.toml",
-			Args:  cobra.NoArgs,
+			Use:     "init",
+			Short:   "Write a starting config file you can edit",
+			Example: `  omniharness config init`,
+			Long: `Writes a default file to ~/.omniharness.toml, or to --config when that is
+set. An existing file is not replaced.`,
+			Args: cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, args []string) error {
-				path := rootOpts.ConfigPath
-				if path == "" {
-					path = config.DefaultPath()
-				}
+				path := configPath()
 				if err := config.WriteDefault(path); err != nil {
 					return err
 				}
@@ -332,9 +309,12 @@ func newConfigCmd() *cobra.Command {
 
 func newPluginsCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:   "plugins",
-		Short: "List loaded tools and MCP servers",
-		Args:  cobra.NoArgs,
+		Use:     "plugins",
+		Short:   "List the tools and MCP servers this machine loaded",
+		Example: `  omniharness plugins`,
+		Long: `Starts the configured MCP servers, then prints every tool the run can reach.
+Use it to check that a server you added actually loaded.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, err := loadConfig()
 			if err != nil {
