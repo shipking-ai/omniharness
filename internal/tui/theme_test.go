@@ -12,13 +12,17 @@ import (
 func TestThemeTruecolorPaletteMatchesReference(t *testing.T) {
 	dark := themePalette(false, true)
 	want := palette{
-		accent:  "#5EA5FF",
-		dim:     "#999999",
-		subtle:  "#505050",
-		success: "#4EBA65",
-		err:     "#FF6B80",
-		warning: "#FFC107",
-		rule:    "#888888",
+		accent:      "#5EA5FF",
+		dim:         "#999999",
+		subtle:      "#505050",
+		success:     "#4EBA65",
+		err:         "#FF6B80",
+		warning:     "#FFC107",
+		rule:        "#888888",
+		userBg:      "#1F3A5F",
+		userFg:      "#EAF2FF",
+		assistantBg: "#262626",
+		assistantFg: "#E6E6E6",
 	}
 	if dark != want {
 		t.Fatalf("dark truecolor palette = %+v, want %+v", dark, want)
@@ -29,6 +33,7 @@ func TestThemeTruecolorPaletteMatchesReference(t *testing.T) {
 	}
 	for _, field := range []string{
 		light.accent, light.dim, light.subtle, light.success, light.err, light.warning, light.rule,
+		light.userBg, light.userFg, light.assistantBg, light.assistantFg,
 	} {
 		if !strings.HasPrefix(field, "#") || len(field) != 7 {
 			t.Errorf("light palette value %q is not a truecolor hex value", field)
@@ -44,6 +49,7 @@ func TestThemeFallsBackToNearestANSIColor(t *testing.T) {
 	for name, value := range map[string]string{
 		"accent": p.accent, "dim": p.dim, "subtle": p.subtle, "success": p.success,
 		"err": p.err, "warning": p.warning, "rule": p.rule,
+		"userBg": p.userBg, "userFg": p.userFg, "assistantBg": p.assistantBg, "assistantFg": p.assistantFg,
 	} {
 		if strings.HasPrefix(value, "#") {
 			t.Errorf("fallback %s value %q is still a truecolor hex", name, value)

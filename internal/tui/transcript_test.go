@@ -62,7 +62,7 @@ func TestOneChatTurnPrintsTheAnswerOnce(t *testing.T) {
 		for i := 0; i < 60; i++ {
 			m, _ = update(t, m, tickMsg(time.Now()))
 		}
-		flat := flatten(m.View())
+		flat := flattenBubbles(m.View())
 		if n := strings.Count(flat, flatten(answer)); n != 1 {
 			t.Fatalf("width %d: the answer appears %d times, want 1:\n%s", w, n, m.View())
 		}
@@ -81,7 +81,7 @@ func TestOneChatTurnPrintsTheAnswerOnce(t *testing.T) {
 		Status: task.StatusCompleted,
 		Result: &task.Result{Summary: full, Output: full},
 	}})
-	flat := flatten(m.View())
+	flat := flattenBubbles(m.View())
 	if n := strings.Count(flat, flatten(full)); n != 1 {
 		t.Fatalf("the full answer appears %d times, want 1:\n%s", n, m.View())
 	}
@@ -117,6 +117,7 @@ func TestDefaultTranscriptHidesInternalLines(t *testing.T) {
 func TestProviderLineFormat(t *testing.T) {
 	m := turnModel(t, 120, 24)
 	m = applyEvents(t, m, &event.TaskCreatedData{Prompt: "hi"})
+	m.work = workWord{Gerund: "Pondering", Past: "Worked"}
 	m.turnStart = time.Now().Add(-38*time.Second - 200*time.Millisecond)
 	m = applyEvents(t, m,
 		&event.ModelRespondedData{Model: "auto/best-coding", Provider: "aion", Strategy: "auto", TokensIn: 1542, TokensOut: 79, Latency: 1600 * time.Millisecond},
@@ -201,6 +202,7 @@ func TestStatusBarQuotaHasNoZeroOverZero(t *testing.T) {
 func TestStreamingShowsWorkingMarkerThenFinalLine(t *testing.T) {
 	m := turnModel(t, 100, 24)
 	m = applyEvents(t, m, &event.TaskCreatedData{Prompt: "hi"})
+	m.work = workWord{Gerund: "Pondering", Past: "Worked"}
 	m = applyEvents(t, m, &event.ModelRequestedData{Model: "auto/best-coding"})
 	m = applyEvents(t, m, &event.ModelDeltaData{Model: "auto/best-coding", Provider: "aion", Text: "half a reply", Chars: 12})
 	plainFrame := plain(m.View())

@@ -3,7 +3,6 @@ package tui
 import (
 	"fmt"
 	"os"
-	"runtime"
 	"strconv"
 	"strings"
 
@@ -15,25 +14,23 @@ import (
 	"omniharness/internal/version"
 )
 
-// spinnerFrames is the ping-pong animation of the working row.
-var spinnerFrames = []string{"✻", "✳", "✶", "✢", "·"}
+// spinnerFrames uses only glyphs with no emoji presentation on Windows
+// Terminal. U+2733 (✳) is deliberately absent: Windows draws it as a green
+// emoji button, which made the spinner flash.
+var spinnerFrames = []string{"✻", "✶", "✢", "·"}
 
 // pingPong walks the spinner frames forward and back so the glyph pulses.
-var pingPong = []int{0, 1, 2, 3, 4, 3, 2, 1}
+var pingPong = []int{0, 1, 2, 3, 2, 1}
 
 func (m *Model) spinner() string {
 	idx := pingPong[m.frame%len(pingPong)]
 	return spinnerFrames[idx]
 }
 
-// assistantBullet is the transcript bullet: the plain bullet on Windows
-// terminals, the record glyph elsewhere.
-func assistantBullet() string {
-	if runtime.GOOS == "windows" {
-		return "●"
-	}
-	return "⏺"
-}
+// assistantBullet is the transcript bullet. It is the plain ● everywhere:
+// U+23FA (⏺) has an emoji presentation on some terminals, and the tool rows
+// must not flash a colour emoji.
+func assistantBullet() string { return "●" }
 
 func last4(s string) string {
 	if len(s) <= 4 {
@@ -406,9 +403,10 @@ func splitGlyph(s string) (string, string) {
 	return string(runes[0]), strings.TrimLeft(string(runes[1:]), " ")
 }
 
-// chatLines renders the transcript: dim > gutters for the user, an accent
-// bullet with a hanging indent for the assistant and tool calls, tool results
-// hanging below with the ⎿ connector, and one working/summary row per turn.
+// chatLines renders the transcript as a chat: the user's messages are
+// right-aligned rounded bubbles, the assistant's are left-aligned bubbles,
+// tool calls keep their ● and ⎿ rows, and one working/summary row sits above
+// the answer.
 func (m *Model) chatLines() []string {
 	width := m.frameWidth()
 	if width < 4 {
@@ -418,11 +416,11 @@ func (m *Model) chatLines() []string {
 	for _, c := range m.conversation {
 		switch c.Kind {
 		case chatUser:
-			out = append(out, m.userLines(c.Text, width)...)
+			out = append(out, m.bubbleLines(c.Text, width, true)...)
 		case chatRoute:
 			out = append(out, m.routeLines(c, width)...)
 		case chatResult:
-			out = append(out, m.answerLines(c.Text, width)...)
+			out = append(out, m.bubbleLines(c.Text, width, false)...)
 		case chatTool:
 			if c.Tool != nil {
 				out = append(out, m.toolLines(c.Tool, width)...)
@@ -436,47 +434,94 @@ func (m *Model) chatLines() []string {
 		}
 	}
 
-	// A reply being written: the streamed text arrives under the bullet with
-	// a cursor, and the working row above it names no route twice.
+	// A reply being written: the streamed text grows inside the assistant
+	// bubble, with a cursor at the end.
 	if m.previewText != "" {
 		preview := []rune(m.previewText)
 		if len(preview) > 300 {
 			preview = preview[len(preview)-300:]
 		}
-		out = append(out, m.answerLines(string(preview)+"▌", width)...)
+		out = append(out, m.bubbleLines(string(preview)+"▌", width, false)...)
 	}
 	return out
 }
 
-func (m *Model) userLines(text string, width int) []string {
-	wrapped := wrapPlain(text, maxInt(1, width-2))
-	out := make([]string, 0, len(wrapped))
-	for i, l := range wrapped {
-		if i == 0 {
-			out = append(out, m.styles.muted.Render("> ")+l)
-		} else {
-			out = append(out, "  "+l)
-		}
-	}
-	return out
-}
+// bubbleMaxWidth caps a chat bubble so a long answer does not become a
+// full-width wall of text on a wide terminal.
+const bubbleMaxWidth = 72
 
-// answerLines renders assistant text with the accent bullet and a two-column
-// hanging indent under the text.
-func (m *Model) answerLines(text string, width int) []string {
-	wrapped := wrapPlain(text, maxInt(1, width-2))
-	out := make([]string, 0, len(wrapped))
-	b := assistantBullet()
-	for i, l := range wrapped {
-		if i == 0 {
-			out = append(out, m.styles.accent.Render(b)+" "+l)
-		} else if l == "" {
-			out = append(out, "")
-		} else {
-			out = append(out, "  "+l)
+// bubbleLines renders one message as a rounded bubble with a subtle tint.
+// The user's bubble is right-aligned; the assistant's is left-aligned. Text
+// wraps inside the bubble, and long words are cut rather than overflowing.
+func (m *Model) bubbleLines(text string, width int, user bool) []string {
+	if strings.TrimSpace(text) == "" {
+		return nil
+	}
+	margin := 1
+	maxOuter := width - 2*margin
+	if maxOuter > bubbleMaxWidth {
+		maxOuter = bubbleMaxWidth
+	}
+	if maxOuter < 8 {
+		margin = 0
+		maxOuter = width
+		if maxOuter < 4 {
+			maxOuter = 4
 		}
 	}
-	return out
+	innerMax := maxOuter - 4
+	if innerMax < 1 {
+		innerMax = 1
+	}
+	wrapped := wrapPlain(text, innerMax)
+	natural := 0
+	for _, l := range wrapped {
+		if w := lipgloss.Width(l); w > natural {
+			natural = w
+		}
+	}
+	outer := natural + 4
+	if outer > maxOuter {
+		outer = maxOuter
+	}
+	if outer < 6 {
+		outer = 6
+	}
+	if outer > width {
+		outer = width
+	}
+	inner := outer - 4
+	if inner < 1 {
+		inner = 1
+	}
+	if inner != innerMax {
+		wrapped = wrapPlain(text, inner)
+	}
+
+	style := m.styles.assistantBubble
+	if user {
+		style = m.styles.userBubble
+	}
+	top := "╭" + strings.Repeat("─", outer-2) + "╮"
+	bottom := "╰" + strings.Repeat("─", outer-2) + "╯"
+	lines := make([]string, 0, len(wrapped)+2)
+	lines = append(lines, style.Render(top))
+	for _, l := range wrapped {
+		lines = append(lines, style.Render("│ "+padToWidth(l, inner)+" │"))
+	}
+	lines = append(lines, style.Render(bottom))
+
+	pad := margin
+	if user {
+		pad = width - outer - margin
+	}
+	if pad < 0 {
+		pad = 0
+	}
+	for i := range lines {
+		lines[i] = spaces(pad) + lines[i]
+	}
+	return lines
 }
 
 // routeLines draws the turn's single route row: the accent spinner and gerund

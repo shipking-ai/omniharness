@@ -18,42 +18,60 @@ type palette struct {
 	err     string
 	warning string
 	rule    string
+	// Chat bubbles: a subtle tint behind the user's and the assistant's
+	// messages, with a foreground that stays readable on that tint.
+	userBg      string
+	userFg      string
+	assistantBg string
+	assistantFg string
 }
 
 // darkPalette carries the reference values. The accent stays omniharness blue
 // rather than borrowing another product's brand colour.
 var darkPalette = palette{
-	accent:  "#5EA5FF",
-	dim:     "#999999",
-	subtle:  "#505050",
-	success: "#4EBA65",
-	err:     "#FF6B80",
-	warning: "#FFC107",
-	rule:    "#888888",
+	accent:      "#5EA5FF",
+	dim:         "#999999",
+	subtle:      "#505050",
+	success:     "#4EBA65",
+	err:         "#FF6B80",
+	warning:     "#FFC107",
+	rule:        "#888888",
+	userBg:      "#1F3A5F",
+	userFg:      "#EAF2FF",
+	assistantBg: "#262626",
+	assistantFg: "#E6E6E6",
 }
 
 // lightPalette is the same roles tuned for a light terminal background, with
 // enough contrast to stay readable on white.
 var lightPalette = palette{
-	accent:  "#1F6FD6",
-	dim:     "#6B6B6B",
-	subtle:  "#A8A8A8",
-	success: "#248A43",
-	err:     "#C9384D",
-	warning: "#9A6A00",
-	rule:    "#8A8A8A",
+	accent:      "#1F6FD6",
+	dim:         "#6B6B6B",
+	subtle:      "#A8A8A8",
+	success:     "#248A43",
+	err:         "#C9384D",
+	warning:     "#9A6A00",
+	rule:        "#8A8A8A",
+	userBg:      "#DCEBFF",
+	userFg:      "#10233B",
+	assistantBg: "#F0F0F0",
+	assistantFg: "#1A1A1A",
 }
 
 // ansi16Palette maps every role to its nearest ANSI 16-colour index for
 // terminals that do not advertise truecolor.
 var ansi16Palette = palette{
-	accent:  "12", // bright blue
-	dim:     "8",  // bright black (grey)
-	subtle:  "8",
-	success: "10", // bright green
-	err:     "9",  // bright red
-	warning: "11", // bright yellow
-	rule:    "8",
+	accent:      "12", // bright blue
+	dim:         "8",  // bright black (grey)
+	subtle:      "8",
+	success:     "10", // bright green
+	err:         "9",  // bright red
+	warning:     "11", // bright yellow
+	rule:        "8",
+	userBg:      "4",  // blue
+	userFg:      "15", // bright white
+	assistantBg: "8",  // bright black (grey)
+	assistantFg: "15", // bright white
 }
 
 // themePalette picks the colours for the terminal: truecolor light or dark, or

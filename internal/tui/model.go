@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math/rand"
 	"strings"
 	"time"
 
@@ -209,10 +210,10 @@ type Model struct {
 	// line, or -1 when there is none yet. The same row is the live spinner
 	// while working and the past-tense summary when the turn ends.
 	turnRouteIdx int
-	// turnCount picks the whimsical gerund for a turn; gerund is fixed for
-	// the whole turn so ticks only animate the spinner glyph and clock.
-	turnCount int
-	gerund    string
+	// work is the spinner word and its past-tense partner for this turn. It
+	// is picked at random once per turn, so ticks only animate the glyph and
+	// clock.
+	work workWord
 	// turnTokensIn and turnTokensOut are the measured tokens for this turn,
 	// shown on the working row once a call has been measured and on the
 	// final summary line.
@@ -298,18 +299,21 @@ type Model struct {
 
 // Styles holds the visual language.
 type Styles struct {
-	base    lipgloss.Style
-	muted   lipgloss.Style
-	subtle  lipgloss.Style
-	accent  lipgloss.Style
-	ok      lipgloss.Style
-	err     lipgloss.Style
-	warn    lipgloss.Style
-	rule    lipgloss.Style
-	border  lipgloss.Style
-	footer  lipgloss.Style
-	title   lipgloss.Style
-	palette palette
+	base   lipgloss.Style
+	muted  lipgloss.Style
+	subtle lipgloss.Style
+	accent lipgloss.Style
+	ok     lipgloss.Style
+	err    lipgloss.Style
+	warn   lipgloss.Style
+	rule   lipgloss.Style
+	border lipgloss.Style
+	footer lipgloss.Style
+	title  lipgloss.Style
+	// Chat bubbles: background tint plus a readable foreground.
+	userBubble      lipgloss.Style
+	assistantBubble lipgloss.Style
+	palette         palette
 }
 
 // New builds the TUI model.
@@ -348,34 +352,38 @@ func makeStylesFor(light, truecolor, color bool) Styles {
 	p := themePalette(light, truecolor)
 	if !color {
 		return Styles{
-			base:    lipgloss.NewStyle(),
-			muted:   lipgloss.NewStyle().Faint(true),
-			subtle:  lipgloss.NewStyle().Faint(true),
-			accent:  lipgloss.NewStyle().Bold(true),
-			ok:      lipgloss.NewStyle().Bold(true),
-			err:     lipgloss.NewStyle().Bold(true),
-			warn:    lipgloss.NewStyle().Bold(true),
-			rule:    lipgloss.NewStyle().Faint(true),
-			border:  lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Padding(0, 1),
-			footer:  lipgloss.NewStyle().Faint(true).Padding(0, 1),
-			title:   lipgloss.NewStyle().Bold(true),
-			palette: p,
+			base:            lipgloss.NewStyle(),
+			muted:           lipgloss.NewStyle().Faint(true),
+			subtle:          lipgloss.NewStyle().Faint(true),
+			accent:          lipgloss.NewStyle().Bold(true),
+			ok:              lipgloss.NewStyle().Bold(true),
+			err:             lipgloss.NewStyle().Bold(true),
+			warn:            lipgloss.NewStyle().Bold(true),
+			rule:            lipgloss.NewStyle().Faint(true),
+			border:          lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Padding(0, 1),
+			footer:          lipgloss.NewStyle().Faint(true).Padding(0, 1),
+			title:           lipgloss.NewStyle().Bold(true),
+			userBubble:      lipgloss.NewStyle(),
+			assistantBubble: lipgloss.NewStyle(),
+			palette:         p,
 		}
 	}
 	c := func(v string) lipgloss.Color { return lipgloss.Color(v) }
 	return Styles{
-		base:    lipgloss.NewStyle(),
-		muted:   lipgloss.NewStyle().Foreground(c(p.dim)),
-		subtle:  lipgloss.NewStyle().Foreground(c(p.subtle)),
-		accent:  lipgloss.NewStyle().Bold(true).Foreground(c(p.accent)),
-		ok:      lipgloss.NewStyle().Foreground(c(p.success)),
-		err:     lipgloss.NewStyle().Bold(true).Foreground(c(p.err)),
-		warn:    lipgloss.NewStyle().Bold(true).Foreground(c(p.warning)),
-		rule:    lipgloss.NewStyle().Foreground(c(p.rule)),
-		border:  lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(c(p.subtle)).Padding(0, 1),
-		footer:  lipgloss.NewStyle().Foreground(c(p.dim)).Padding(0, 1),
-		title:   lipgloss.NewStyle().Bold(true),
-		palette: p,
+		base:            lipgloss.NewStyle(),
+		muted:           lipgloss.NewStyle().Foreground(c(p.dim)),
+		subtle:          lipgloss.NewStyle().Foreground(c(p.subtle)),
+		accent:          lipgloss.NewStyle().Bold(true).Foreground(c(p.accent)),
+		ok:              lipgloss.NewStyle().Foreground(c(p.success)),
+		err:             lipgloss.NewStyle().Bold(true).Foreground(c(p.err)),
+		warn:            lipgloss.NewStyle().Bold(true).Foreground(c(p.warning)),
+		rule:            lipgloss.NewStyle().Foreground(c(p.rule)),
+		border:          lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(c(p.subtle)).Padding(0, 1),
+		footer:          lipgloss.NewStyle().Foreground(c(p.dim)).Padding(0, 1),
+		title:           lipgloss.NewStyle().Bold(true),
+		userBubble:      lipgloss.NewStyle().Background(c(p.userBg)).Foreground(c(p.userFg)),
+		assistantBubble: lipgloss.NewStyle().Background(c(p.assistantBg)).Foreground(c(p.assistantFg)),
+		palette:         p,
 	}
 }
 
@@ -1092,8 +1100,7 @@ func (m *Model) applyEvent(e event.Event) {
 		m.turnRouteIdx = -1
 		m.turnTokensIn = 0
 		m.turnTokensOut = 0
-		m.gerund = gerundFor(m.turnCount)
-		m.turnCount++
+		m.work = pickWorkWord()
 		m.liveProvider = ""
 		m.liveWorking = true
 		m.setTurnRoute(m.workingLine(), true)
@@ -1340,22 +1347,61 @@ func (m *Model) setTurnRoute(text string, working bool) {
 	m.turnRouteIdx = at
 }
 
-var gerunds = []string{"Pondering", "Scheming", "Noodling", "Tinkering", "Percolating", "Ruminating"}
+// workWord is one spinner word and its past-tense partner for the finished
+// summary.
+type workWord struct {
+	Gerund string
+	Past   string
+}
 
-func gerundFor(turn int) string {
-	if turn < 0 {
-		return gerunds[0]
+// workWords is the spinner vocabulary: enough variety that a turn does not
+// read like the last one. Every past-tense word is regular so the finished
+// line stays grammatical.
+var workWords = []workWord{
+	{"Pondering", "Pondered"},
+	{"Thinking", "Thought"},
+	{"Noodling", "Noodled"},
+	{"Scheming", "Schemed"},
+	{"Brewing", "Brewed"},
+	{"Cogitating", "Cogitated"},
+	{"Mulling", "Mulled"},
+	{"Churning", "Churned"},
+	{"Tinkering", "Tinkered"},
+	{"Ruminating", "Ruminated"},
+	{"Marinating", "Marinated"},
+	{"Crunching", "Crunched"},
+	{"Weaving", "Weaved"},
+	{"Conjuring", "Conjured"},
+	{"Synthesizing", "Synthesized"},
+	{"Distilling", "Distilled"},
+	{"Reasoning", "Reasoned"},
+	{"Perusing", "Perused"},
+	{"Plotting", "Plotted"},
+	{"Sculpting", "Sculpted"},
+	{"Whirring", "Whirred"},
+	{"Computing", "Computed"},
+	{"Percolating", "Percolated"},
+	{"Musing", "Mused"},
+	{"Puzzling", "Puzzled"},
+	{"Crafting", "Crafted"},
+	{"Hatching", "Hatched"},
+}
+
+// pickWorkWord chooses the turn's word at random.
+func pickWorkWord() workWord {
+	if len(workWords) == 0 {
+		return workWord{}
 	}
-	return gerunds[turn%len(gerunds)]
+	return workWords[rand.Intn(len(workWords))]
 }
 
 // workingLine is the one accent spinner row shown while the turn runs:
 // a whimsical gerund and a dim detail with the clock, plus measured tokens
 // once any call has reported them.
 func (m *Model) workingLine() string {
-	gerund := m.gerund
+	gerund := m.work.Gerund
 	if gerund == "" {
-		gerund = gerunds[0]
+		gerund = "Pondering"
 	}
 	head := m.spinner() + " " + gerund + "…"
 	detail := "(esc to interrupt · " + formatWorkDuration(m.turnDuration(0))
@@ -1369,7 +1415,11 @@ func (m *Model) workingLine() string {
 // summaryLine is the past-tense line that takes the spinner's place when the
 // turn ends: elapsed time and the measured tokens.
 func (m *Model) summaryLine() string {
-	line := "✻ Worked for " + formatWorkDuration(m.turnDuration(0))
+	verb := m.work.Past
+	if verb == "" {
+		verb = "Worked"
+	}
+	line := "✻ " + verb + " for " + formatWorkDuration(m.turnDuration(0))
 	if m.turnTokensIn > 0 || m.turnTokensOut > 0 {
 		line += " · " + formatTokens(m.turnTokensIn) + " in · " + formatTokens(m.turnTokensOut) + " out"
 	}

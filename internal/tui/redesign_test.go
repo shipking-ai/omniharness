@@ -177,48 +177,6 @@ func TestComposerRulesStatusRowAndHints(t *testing.T) {
 	}
 }
 
-// Transcript rows: a dim > gutter for the user, a coloured bullet with a
-// hanging indent for the assistant, no result tag.
-func TestTranscriptGuttersAndHangingIndent(t *testing.T) {
-	m := turnModel(t, 80, 30)
-	const answer = "Hello! I'm ready to help you with whatever you need. What would you like me to do today? Tell me about the project you are working on."
-	m = applyEvents(t, m,
-		&event.TaskCreatedData{Prompt: "hi"},
-		&event.ModelRespondedData{Model: "auto/best-coding", Provider: "aion", Strategy: "auto", TokensIn: 1600, TokensOut: 79, Latency: 1600 * time.Millisecond},
-		&event.TaskCompletedData{Summary: answer, Output: answer},
-	)
-	frame := m.View()
-	checkFrameFits(t, frame, 80, 30)
-	lines := plainLines(frame)
-
-	userIdx := findLine(lines, "> hi")
-	if userIdx < 0 {
-		t.Fatalf("no > gutter for the user row:\n%s", strings.Join(lines, "\n"))
-	}
-	if !strings.HasPrefix(lines[userIdx], "> hi") {
-		t.Errorf("the user gutter is not at the left edge: %q", lines[userIdx])
-	}
-
-	// The assistant text starts with the bullet in the accent colour and wraps
-	// with a two-column hanging indent under the text.
-	answerIdx := findLine(lines, bullet()+" Hello!")
-	if answerIdx < 0 {
-		t.Fatalf("the answer does not start with the %s bullet:\n%s", bullet(), strings.Join(lines, "\n"))
-	}
-	wrapped := wrapPlain(answer, 78)
-	if len(wrapped) < 2 {
-		t.Fatalf("the test answer did not wrap at 80 columns: %q", wrapped)
-	}
-	for i := 1; i < len(wrapped); i++ {
-		if !strings.HasPrefix(lines[answerIdx+i], "  "+wrapped[i]) {
-			t.Errorf("continuation line %d is not hanging-indented under the text: %q", i, lines[answerIdx+i])
-		}
-	}
-	if strings.Contains(strings.Join(lines, "\n"), "result") {
-		t.Errorf("the transcript still prints a result tag:\n%s", strings.Join(lines, "\n"))
-	}
-}
-
 // Tool calls read as ⏺ Bash(cmd); the result hangs below with the ⎿ connector
 // and extra output lines collapse behind ctrl+o to expand.
 func TestToolRowsCollapseAndExpand(t *testing.T) {
@@ -264,6 +222,7 @@ func TestToolRowsCollapseAndExpand(t *testing.T) {
 func TestSpinnerRowBecomesPastTenseSummary(t *testing.T) {
 	m := turnModel(t, 100, 24)
 	m = applyEvents(t, m, &event.TaskCreatedData{Prompt: "hi"})
+	m.work = workWord{Gerund: "Pondering", Past: "Worked"}
 	m.turnStart = time.Now().Add(-42 * time.Second)
 	m = applyEvents(t, m, &event.ModelRequestedData{Model: "auto/best-coding"})
 	frame := plainLines(m.View())
