@@ -684,10 +684,14 @@ func (a *Agent) callModel(ctx context.Context, toolSpecs []gateway.ToolSpec, rol
 	}
 	a.mu.Unlock()
 
+	systemPrompt := roleCfg.Prompt
+	if frame := modePrompt(a.Spec.Mode); frame != "" {
+		systemPrompt = frame + "\n\n" + systemPrompt
+	}
 	in := composer.Input{
 		Spec:                a.Spec,
 		Profile:             a.Profile,
-		SystemPrompt:        roleCfg.Prompt,
+		SystemPrompt:        systemPrompt,
 		ProjectInstructions: a.deps.ProjectInstructions,
 		History:             toContextMessages(a.Transcript),
 		Summary:             a.Summary,
@@ -890,6 +894,14 @@ func (a *Agent) planTurn(ctx context.Context, calls []gateway.ToolCall, roleCfg 
 			planned = append(planned, p)
 			continue
 		}
+		// Working-mode reach: plan and research are read-only. Re-checked here
+		// for the same reason as role reach: the model can name a tool it was
+		// never offered.
+		if !modeAllowsTool(a.Spec.Mode, p.spec) {
+			p.refused = fmt.Sprintf("error: tool %q is not available in %s mode (read-only)", name, a.Spec.Mode)
+			planned = append(planned, p)
+			continue
+		}
 
 		a.publish(&event.ToolRequestedData{
 			Tool: name, Input: text.Clip(tc.Function.Arguments, 200), Risk: string(p.spec.Risk), AgentID: a.ID,
@@ -1029,7 +1041,7 @@ func (a *Agent) recordToolCall(name, status string, risk tools.Risk, durationMS 
 func (a *Agent) toolSpecs(roleCfg RoleConfig) []gateway.ToolSpec {
 	var out []gateway.ToolSpec
 	for _, spec := range a.deps.Tools.List() {
-		if !roleCfg.AllowsTool(spec) {
+		if !roleCfg.AllowsTool(spec) || !modeAllowsTool(a.Spec.Mode, spec) {
 			continue
 		}
 		out = append(out, gateway.ToolSpec{

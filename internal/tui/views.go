@@ -105,6 +105,7 @@ func (m *Model) renderBase() string {
 	if avail > 0 {
 		if m.home() {
 			body = m.bannerLines()
+			body = append(body, m.modeDialLines()...)
 			if len(body)+1 <= avail {
 				body = append([]string{""}, body...)
 			}
@@ -292,6 +293,7 @@ func (m *Model) bannerLines() []string {
 
 	right := []string{
 		bold.Render(clipLine("Tips for getting started", rightW)),
+		m.styles.muted.Render(clipLine("  Ctrl+E cycles mode", rightW)),
 		m.styles.muted.Render(clipLine("  Ctrl+O picks a model", rightW)),
 		m.styles.muted.Render(clipLine("  / for commands", rightW)),
 		m.styles.muted.Render(clipLine("  ? for keyboard shortcuts", rightW)),
@@ -1211,7 +1213,7 @@ func (m *Model) renderComposerRow() string {
 	w := m.frameWidth()
 	m.input.Prompt = "❯ "
 	if m.inputFocused && m.approval == nil {
-		m.input.PromptStyle = m.styles.accent
+		m.input.PromptStyle = m.modeStyle(m.currentMode())
 	} else {
 		m.input.PromptStyle = m.styles.muted
 	}
@@ -1232,9 +1234,9 @@ func (m *Model) hintText() string {
 	case m.keyInput, m.endpointInput:
 		return "enter to save  ·  esc to cancel"
 	case m.hasCollapsibleTools():
-		return "? for shortcuts  ·  / commands  ·  ctrl+o expand"
+		return "? for shortcuts  ·  / commands  ·  " + m.modeHint() + "  ·  ctrl+o expand"
 	default:
-		return "? for shortcuts  ·  / commands"
+		return "? for shortcuts  ·  / commands  ·  " + m.modeHint()
 	}
 }
 
@@ -1458,13 +1460,14 @@ func (m *Model) renderHelpOverlay() string {
 		{"enter", "send message / focus input"},
 		{"i", "focus input"},
 		{"esc", "unfocus input / close overlay"},
-		{"/", "command menu (/help, /model, /sessions, /usage, /clear, /quit)"},
+		{"/", "command menu (/help, /model, /mode, /sessions, /usage, /clear, /quit)"},
 		{"c", "cancel running task"},
 		{"Ctrl+O", "expand tool output, or pick a model"},
+		{"Ctrl+E", "cycle working mode (plan · build · research · crazy)"},
 		{"Ctrl+A", "switch session"},
 		{"Ctrl+K", "set API key"},
-		{"Ctrl+E", "change endpoint"},
 		{"Ctrl+T", "what this run can do (capabilities)"},
+		{"/endpoint", "change the gateway URL"},
 		{"?", "toggle this help"},
 		{"q / Ctrl+C", "quit"},
 	}

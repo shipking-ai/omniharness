@@ -1,9 +1,11 @@
 # The interface vocabulary
 
-One list of words, colours and keys. The terminal UI, the browser UI that
-`omniharness serve` serves, and the desktop window (which is that same page in
-a window) all use it. If a front-end disagrees with this page, the front-end
-changes.
+One list of words, colours and keys. The two terminal UIs (the npm TUI in
+`npm/` and the Go TUI in `internal/tui`), the browser UI that `omniharness serve`
+serves, and the desktop window (which is that same page in a window) use this
+vocabulary. Where a front-end has no equivalent control (for example the Go TUI
+has no permission-mode axis and no lens views), this page says so instead of
+pretending the control exists.
 
 ## Run states
 
@@ -16,7 +18,7 @@ in one place, and nothing else describes the same run.
 | `thinking` | a run is going and the model is answering | accent |
 | `tool running` | a tool is running, other than a check or a repair | accent |
 | `waiting for approval` | a tool is blocked on a person | warn |
-| `verifying` | `run_command` or `git_diff` is running — the checks and the read-back | accent |
+| `verifying` | `run_command` or `git_diff` is running — the checks and the read-back (npm TUI tool names; the Go TUI shows the same state with its own `shell`/`git_diff` calls) | accent |
 | `repairing` | an edit is running because the previous tool failed | warn |
 | `done` | the run finished and the engine recorded `completed` | success |
 | `failed` | the run ended with an error | error |
@@ -46,28 +48,43 @@ readable in one colour and in no colour at all.
 | error | failed | `#f2637e` |
 | info | links and neutral emphasis | `#56b6ff` |
 
-Without truecolor the same roles map to the sixteen named colours (blue, gray,
-green, yellow, red, cyan). Contrast is what matters: body text is at least
-4.5:1 on its own background.
+The teal values above are the npm TUI, browser and desktop palette. The Go TUI
+uses its own truecolor palette in `internal/tui/theme.go` — accent `#5EA5FF`,
+muted `#999999`, subtle `#505050`, success `#4EBA65`, error `#FF6B80`, warning
+`#FFC107`, rule `#888888` — and maps modes to the same role meanings: plan
+accent, build success, research warning, crazy error. Without truecolor both
+themes fall back to the sixteen named colours (blue, gray, green, yellow, red,
+cyan). Contrast is what matters: body text is at least 4.5:1 on its own
+background.
 
 ## Keys
 
 A front-end shows the keys it answers in one place, on screen, and keeps the
 same meanings.
 
-| key | action |
-| --- | --- |
-| `enter` | send the prompt |
-| `Ctrl+J` / `Shift+Enter` | newline in the prompt |
-| `Ctrl+O` | pick a model |
-| `Ctrl+A` | open the saved-session list |
-| `Ctrl+E` | cycle the working mode (kitty terminals answer `Ctrl+M`) |
-| `Shift+Tab` | cycle permissions: manual, accept edits, bypass |
-| `Ctrl+B` | show or hide the session panel |
-| `Ctrl+T` | expand or collapse a tool block |
-| `Ctrl+Y` | copy the last reply |
-| `?` | help, on an empty prompt |
-| `Ctrl+C` | cancel a run; twice, or when idle, quit |
+| key | npm TUI | Go TUI |
+| --- | --- | --- |
+| `enter` | send the prompt | send the prompt / focus input |
+| `Ctrl+J` / `Shift+Enter` | newline in the prompt | — |
+| `Ctrl+O` | pick a model | expand collapsed tool output, or pick a model |
+| `Ctrl+A` | open the saved-session list | open the saved-session list |
+| `Ctrl+E` | cycle working mode (kitty terminals answer `Ctrl+M`) | cycle working mode: plan → build → research → crazy |
+| `/mode <name>` | set a mode | set a mode |
+| `Shift+Tab` | cycle permissions: manual, accept edits, bypass | — (approvals follow the policy gate) |
+| `Ctrl+K` | command palette | set the API key |
+| `Ctrl+L` | cycle views (run · agents · plan · route · sessions) | — |
+| `Ctrl+B` | show or hide the session panel | — |
+| `Ctrl+T` | print the newest unseen tool output | what this run can do (capabilities) |
+| `Ctrl+Y` | copy the last reply | — |
+| `?` | help, on an empty prompt | help (`?` or `Ctrl+/`, on an empty prompt) |
+| `Ctrl+C` | cancel a run; twice, or when idle, quit | cancel a running task, or quit when idle |
+
+The modes are the same four in both terminals. The npm TUI shows the mode on
+its home mode dial, composer settings row and answer receipt. The Go TUI shows
+it on the home mode dial under the banner, in the bottom hint row (`mode build ·
+Ctrl+E`), in the composer prompt colour, and in the `?` shortcut list. In both,
+the mode shape the system frame; plan and research are read-only modes and skip
+build/test verification.
 
 The browser UI has no terminal modes, so it shows the unmodified keys it
 answers (`enter` to run, `Shift+Enter` for a newline) and keeps `Ctrl+A` for the
@@ -84,12 +101,12 @@ A card that asks for approval shows four things, in this order:
 
 The answers, and the key for each:
 
-| answer | key (TUI) | button (web) | effect |
-| --- | --- | --- | --- |
-| approve once | `y` | approve | this call only |
-| approve for this session | `a` | approve for this session | this tool, until the process ends |
-| deny | `n` or `esc` | deny | refuse the call |
-| a named scope | `1`–`9` | — | the scope the engine listed |
+| answer | npm TUI key | Go TUI key | web button | effect |
+| --- | --- | --- | --- | --- |
+| approve once | `y` | `y` | approve | this call only |
+| approve for this session | `a` | — | approve for this session | this tool, until the process ends |
+| deny | `n` or `esc` | `n`, `esc` or `Ctrl+C` | deny | refuse the call |
+| a named scope | `1`–`9` | — | — | the scope the engine listed |
 
 The default is deny. A question that times out is denied, not granted.
 
@@ -108,7 +125,7 @@ not say "something went wrong", and it never claims a result it did not check.
 
 ## End of a run
 
-The last block a run prints has five lines, in this order, and no more:
+The npm TUI's last block has five lines, in this order, and no more:
 
 | line | shown when |
 | --- | --- |
@@ -118,13 +135,18 @@ The last block a run prints has five lines, in this order, and no more:
 | `checks` | a `run_command` or an evaluator ran — one line each, `ok` or `FAIL` |
 | `resume` | always: `omniharness resume <session id>` |
 
-A check that ended in a denial or a failure is `FAIL`, never `ok`.
+The Go TUI ends with the answer, a summary row (`✻ Pondered for 12s · auto/best-coding · 18.4k in · 742 out`),
+and the status row with model, route and measured cost/quota. A check that ended in a denial or a failure
+is `FAIL`, never `ok`, in either terminal.
 
 ## Doctor
 
-`doctor` reads and reports. It writes nothing, not even a directory it finds
-missing. `doctor --fix` prints the changes it would make, asks, and applies them
-only on a yes; silence is a no. It never starts a run and never calls a model.
+The Go CLI's `doctor` reads and reports. It writes nothing, not even a
+directory it finds missing. `doctor --fix` prints the changes it would make,
+asks, and applies them only on a yes; silence is a no. It never starts a run and
+never calls a model. The npm TUI's `omniharness doctor` is a read-only gateway
+connection/auth check (endpoint, key, management token, catalog, combos); it has
+no `--fix`.
 
 ## Numbers
 

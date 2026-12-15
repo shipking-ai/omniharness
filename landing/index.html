@@ -503,7 +503,7 @@ footer{
 <nav>
   <div class="nav-brand">
     <a href="#hero" class="wordmark" id="wordmark">OmniHarness</a>
-    <span class="ver-badge" id="ver-badge">v0.1.107</span>
+    <span class="ver-badge" id="ver-badge">v2.0.0</span>
   </div>
   <div class="nav-links">
     <a href="#why">Why</a>
@@ -540,7 +540,7 @@ footer{
       </a>
     </div>
     <div class="hero-demo reveal">
-      <img src="./assets/demo.svg" alt="OmniHarness animated terminal demo — an empty session, a task typed in crazy mode, the plan it produced running across three parallel workers, the agents view, and the OmniRoute decision that answered" width="720" height="501" loading="eager">
+      <img src="./assets/demo.svg" alt="OmniHarness Go terminal UI rendered from real TUI frames — the home screen mode dial switching from build to research with Ctrl+E, a running task with the spinner and Read tool row, and the completed answer with the model footer" width="720" height="545" loading="eager">
     </div>
     <div class="hero-meta">
       <span>⚙ Go core</span>
@@ -575,7 +575,7 @@ footer{
     <div class="reveal">
       <div class="section-label">Working Modes</div>
       <h2>Four gears.<br>One <kbd>Ctrl+E</kbd>.</h2>
-      <p class="section-lead">Cycle through modes as the work changes. Permission level is a separate axis — set it independently with <kbd>Shift+Tab</kbd> without leaving the current mode.</p>
+      <p class="section-lead">Cycle through modes as the work changes with <kbd>Ctrl+E</kbd> or <code>/mode &lt;name&gt;</code> — in the npm TUI and in the Go binary&rsquo;s terminal UI. In the npm TUI, permission level is a separate axis set with <kbd>Shift+Tab</kbd>; in the Go TUI, approvals always stay on the policy gate.</p>
     </div>
     <div class="modes-grid reveal">
       <div class="mode-card" data-m="plan">
@@ -601,7 +601,7 @@ footer{
     </div>
     <div class="perm-note reveal">
       <span style="font-family:var(--font-mono);color:var(--accent);font-size:.8rem">[ perm ]</span>
-      <span><strong>Permission axis — independent of mode.</strong> <kbd>Shift+Tab</kbd> cycles <code>manual</code> → <code>accept edits</code> → <code>bypass</code>. Crazy mode forces bypass automatically.</span>
+      <span><strong>npm TUI:</strong> <kbd>Shift+Tab</kbd> cycles <code>manual</code> → <code>accept edits</code> → <code>bypass</code>; crazy mode forces bypass and fans out parallel workers. <strong>Go TUI:</strong> the mode shows on the home dial under the banner, the bottom hint row and the composer prompt colour; plan and research are read-only, and no mode bypasses policy approvals (<code>--yes</code> is the explicit global flag).</span>
     </div>
   </div>
 </div>
@@ -748,7 +748,7 @@ footer{
       <div class="step-num">5</div>
       <div class="step-content">
         <h3>Pick your mode and go</h3>
-        <p>Press <kbd>Ctrl+E</kbd> to cycle modes. <kbd>Shift+Tab</kbd> adjusts the permission level. Type your intent and press Enter.</p>
+        <p>In the npm TUI, press <kbd>Ctrl+E</kbd> to cycle modes and <kbd>Shift+Tab</kbd> to adjust the permission level. Type your intent and press Enter. In the Go binary&rsquo;s TUI the same modes cycle with <kbd>Ctrl+E</kbd> or <code>/mode &lt;name&gt;</code>, and approvals follow the policy gate.</p>
         <div class="code-block">
           <div class="code-hd"><span class="code-lang">keys</span></div>
           <pre><span class="c-cmt"># cycle working mode</span>
@@ -795,8 +795,8 @@ footer{
 <div id="architecture" class="section-inner">
   <div class="reveal">
     <div class="section-label">Architecture</div>
-    <h2>Two front-ends.<br>One Go core.</h2>
-    <p class="section-lead">The orchestration logic lives in Go: runtime, event bus, tool registry, session persistence. Front-ends are thin adapters: the TypeScript TUI, the embedded web UI and the desktop window all sit on it without touching it.</p>
+    <h2>One core.<br>Every surface.</h2>
+    <p class="section-lead">The Go binary carries the orchestration runtime, event bus, tool registry and session persistence, with a Go terminal UI, the scriptable CLI, the embedded web UI and the desktop window built on it. The standalone TypeScript TUI on npm is a separate program on the same version line: its own engine, talking directly to OmniRoute.</p>
   </div>
   <div class="code-block reveal">
     <div class="code-hd"><span class="code-lang">tree</span></div>
@@ -806,12 +806,15 @@ footer{
 ├── <span class="a-info">internal/</span>
 │   ├── <span class="a-acc">gateway/</span>            OmniRoute adapter  ← swap this for offline tests
 │   ├── <span style="color:var(--muted)">runtime/</span>            agent loop · event bus · session store
-│   ├── <span style="color:var(--muted)">orchestrator/</span>       plan / build / research / swarm logic
+│   ├── <span style="color:var(--muted)">orchestrator/</span>       plan / build / research / verify + repair
+│   ├── <span style="color:var(--muted)">task/</span>               task model · analyzer · working modes
+│   ├── <span style="color:var(--muted)">agent/</span>              mode prompts · read-only tool gating
+│   ├── <span style="color:var(--muted)">tui/</span>                Go terminal UI (Bubble Tea) · mode dial
 │   └── <span style="color:var(--muted)">tools/</span>              tool registry + scoped trust
-├── <span class="a-suc">npm/</span>                    TypeScript TUI (Ink/React)  ← ships today
+├── <span class="a-suc">npm/</span>                    standalone TypeScript TUI (Ink/React, own engine)
 │   └── src/
-│       ├── ui/             Ink components (termcaps · palette · groups…)
-│       └── agent/          mastraEngine — wires Go runtime to the TUI
+│       ├── tui/            Ink components (termcaps · palette · lenses…)
+│       └── agent/          mastraEngine — TypeScript engine → OmniRoute
 └── <span class="a-suc">internal/cli/webui/</span>     browser UI, go:embed-ed  ← serve + desktop</pre>
   </div>
 </div>
@@ -822,14 +825,14 @@ footer{
     <div class="reveal">
       <div class="section-label">Surfaces</div>
       <h2>Same harness.<br>Any surface.</h2>
-      <p class="section-lead" style="margin:0 auto 2.5rem">The Go core does not care where the front-end lives. All three run the same runtime, the same policy engine and the same event bus — and each is shaped for where it runs, rather than being the same page three times.</p>
+      <p class="section-lead" style="margin:0 auto 2.5rem">The Go TUI, web view and desktop window run the same Go runtime, policy engine and event bus, each shaped for where it runs. The npm TUI is a separate TypeScript program with its own engine, talking directly to OmniRoute.</p>
     </div>
     <div class="roadmap-grid">
       <div class="roadmap-card reveal">
         <div class="rc-status">ships today</div>
         <span class="rc-icon">[ terminal ]</span>
         <h3>Terminal</h3>
-        <p>The TUI: modes, the swarm rail, the route ribbon, scoped approvals. <code>npm i -g omniharness-cli</code>, then <code>omniharness</code>.</p>
+        <p>The npm TUI: modes, the swarm rail, the route ribbon, scoped approvals — <code>npm i -g omniharness-cli</code>, then <code>omniharness</code>. The Go binary&rsquo;s terminal UI: the 2.0 banner, mode dial, mode cycling on <code>Ctrl+E</code> and <code>/mode &lt;name&gt;</code>, the same four modes with read-only plan/research and policy-gated approvals — <code>omniharness start</code>.</p>
       </div>
       <div class="roadmap-card reveal">
         <div class="rc-status">ships today</div>

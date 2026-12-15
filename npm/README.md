@@ -1,12 +1,13 @@
 # omniharness-cli
 
-**OmniHarness** — the agent harness built for [OmniRoute](https://omniroute.ai).
+**OmniHarness 2.0.0** — the agent harness built for [OmniRoute](https://omniroute.ai).
 Route once, run anywhere: plan, build, research, or turn a swarm loose.
 
-This package ships the interactive **terminal UI** (Ink/React). The orchestration
-core lives in the [Go source tree](https://github.com/shipking-ai/omniharness), along with
-a headless CLI, a loopback HTTP API (`omniharness serve`) and a desktop window
-(`omniharness desktop`) — all four front-ends over the same runtime.
+This package ships the standalone interactive **terminal UI** (Ink/React), with
+its own TypeScript engine talking directly to OmniRoute. The [Go source tree](https://github.com/shipking-ai/omniharness)
+is a separate program on the same version line: the Go runtime, scriptable CLI,
+the Go terminal UI (`start` / `tui`), a loopback HTTP API + browser view
+(`omniharness serve`) and a desktop window (`omniharness desktop`).
 
 ```bash
 npm install -g omniharness-cli
@@ -21,7 +22,12 @@ omniharness            # launch the TUI in the current working directory
 | `omniharness update` | self-update to the latest npm release |
 | `omniharness --version` / `--help` | version / usage |
 
-Everything else happens inside the TUI.
+Everything else happens inside the TUI. The Go binary is separate: its CLI has
+`setup`, `doctor --fix`, `usage`, `run`, `resume`, `stack`, `serve`, `desktop`,
+`start`/`tui`, `sessions`, `stats`, `diagnose` and more; see the root README.
+The npm TUI has the four modes below; the Go TUI has the same modes on `Ctrl+E`
+and `/mode <name>`, with plan/research read-only and approvals still governed by
+the policy gate.
 
 ## Connect to OmniRoute
 
@@ -44,9 +50,12 @@ Everything else is one keystroke away rather than permanently on screen.
   `/save today`.
 - **`Ctrl+L` — cycle views**: run → agents → plan → route → sessions. `Esc`
   returns to the run. The composer never moves.
-- **Modes** (`Ctrl+E` cycles): `plan` · `build` · `research` · `crazy`. Crazy mode
-  auto-approves every call and fans an independent plan out across parallel
-  worker agents, which the **agents** view lists one row apiece.
+- **Modes** (`Ctrl+E` cycles): `plan` · `build` · `research` · `crazy` (also
+  `/mode <name>`). The home mode dial shows the active mode and its one-line
+  description; the composer settings row carries mode · engine · approvals.
+  `Shift+Tab` cycles permissions independently: manual · accept edits · bypass.
+  Crazy mode auto-approves every call and fans an independent plan out across
+  parallel worker agents, which the **agents** view lists one row apiece.
 - **Native scrollback is the history** — settled turns are written into your
   terminal's own buffer and are still there after you quit.
 - **The route view** carries the provider, model, route profile, failover chain,
@@ -70,6 +79,10 @@ Set `OMNIHARNESS_ASCII=1` for plain-ASCII markers; `NO_COLOR` and
 ## Notes
 
 - Node.js 20 or newer.
+- Version line: `2.0.0` in the source tree (published releases add patch
+  versions from that line).
+- Tests: `cd npm && npm run typecheck && npm test` (488 tests); the Go gate runs
+  `gofmt`, `go vet` and `go test ./...` across 35 packages.
 - Publishing is automatic: every push to `main` runs
   `.github/workflows/publish.yml`, which runs the TypeScript suite, builds, and
   publishes via **npm trusted publishing (OIDC)** — no token is stored,

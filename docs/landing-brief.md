@@ -15,11 +15,10 @@ The one item still genuinely open is the domain (issue #107).
 
 **Proof points (all real, shipped):**
 - One `provider/model` intent out; routing / quota / failover / provider translation stay in OmniRoute. The only integration point is `internal/gateway` — swap it and the whole test suite runs offline.
-- Four working modes on `Ctrl+E`: plan · build · research · crazy.
-- Permission axis on `Shift+Tab`, independent of mode: manual · accept edits · bypass.
-- CRAZY mode fans an independent plan across parallel worker agents (the agents view).
-- Premium terminal: native-scrollback history, tear-free streaming (DECSET 2026), route ribbon (which provider answered), per-model context meter, per-tool cards with diffs, scoped-trust approvals, input queued during a run, OSC 52 copy / OSC 9 notify.
-- Ships as `omniharness-cli` on npm; Go core + headless CLI in the same repo. The web view and the desktop window ship too — both served by the Go binary, both clients of the same HTTP API.
+- Four working modes on `Ctrl+E` and `/mode <name>`: plan · build · research · crazy, in both terminal UIs (the npm TUI and the Go TUI in the Go binary).
+- In the npm TUI: permission axis on `Shift+Tab`, independent of mode (manual · accept edits · bypass), and CRAZY mode fans an independent plan across parallel worker agents (the agents view). In the Go TUI: plan and research are read-only modes, the mode shows on the home dial under the banner, bottom hint row and composer prompt colour, and approvals always stay on the policy gate (`--yes` is the explicit global auto-approve flag).
+- Premium terminal: native-scrollback history, tear-free streaming (DECSET 2026), route ribbon (which provider answered), per-model context meter, per-tool cards with diffs, scoped-trust approvals, input queued during a run, OSC 52 copy / OSC 9 notify (npm TUI); the Go TUI adds the 2.0 banner, mode dial, full-width composer and status row.
+- Ships as `omniharness-cli` (standalone TypeScript/Ink TUI, own engine) on npm and the Go binary on GitHub releases (Go runtime + scriptable CLI + Go terminal UI + web view + desktop window). The web view and desktop window are served by the Go binary and are clients of the Go HTTP API; the npm TUI talks directly to OmniRoute.
 
 ## 2. Page structure (single scroll page)
 
@@ -75,8 +74,8 @@ all three.
 
 ## 4. Assets on hand
 
-- `.github/assets/omniharness-demo.svg` — animated 5-frame terminal cast (empty session → a task typed in crazy mode → the plan running across three parallel workers → the agents view → the OmniRoute decision that answered). Self-contained, inline fills + SMIL. This is the hero. It is a real capture of the built CLI, not a drawing: regenerate it with `python3 scripts/record-tui-demo.py` whenever the interface changes shape.
-- Real TUI reference frames: run the capture in the repo (`node --test` harness renders `<TerminalInterface>` to a fake stdout) — see the `swarm-integration` / `modes` tests for the pattern.
+- `.github/assets/omniharness-demo.svg` (also copied to `landing/assets/demo.svg`) — animated 4-frame SVG of the real Go TUI: the home screen with the mode dial on build, Ctrl+E switching the real mode to research, a running task (`✻ Pondering… (esc to interrupt · 0s)` and a `Read(internal/gateway/fallback.go)` tool row), and the completed answer with `✻ Pondered for 12s · auto/best-coding · 18.4k in · 742 out` summary and status row. Self-contained, inline fills + SMIL, 100×30 fixed terminal size. It is rendered from real `internal/tui.Model.View()` frames with truecolor, not drawn or mocked: `internal/tui/demo_test.go` generates it with `UPDATE_TUI_DEMO=1 go test ./internal/tui -run TestWriteDemoSVG -count=1` (or `python3 scripts/record-tui-demo.py` as a wrapper), and `TestDemoSVGMatchesTUI` parses the SVG text rows and asserts they equal the TUI's printed text row-for-row.
+- Real TUI reference frames: the Go demo test renders real `Model.View()` output; the npm TUI harness renders components to a fake stdout (`node --test`, see the `swarm-integration` / `modes` tests for the pattern).
 - `docs/architecture.md` — topology + package layout + the integration-boundary rationale.
 - README copy — reusable for sections 2, 5, 7.
 
