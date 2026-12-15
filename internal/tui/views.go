@@ -413,7 +413,18 @@ func (m *Model) chatLines() []string {
 		width = 4
 	}
 	var out []string
+	// A finished route row is the turn footer: hold it until the answer has
+	// been drawn, so it sits below the reply like Claude Code's turn line.
+	var pendingFooter []string
 	for _, c := range m.conversation {
+		if c.Kind == chatRoute && !c.Working {
+			pendingFooter = m.routeLines(c, width)
+			continue
+		}
+		if c.Kind == chatUser && pendingFooter != nil {
+			out = append(out, pendingFooter...)
+			pendingFooter = nil
+		}
 		switch c.Kind {
 		case chatUser:
 			out = append(out, m.bubbleLines(c.Text, width, true)...)
@@ -421,6 +432,10 @@ func (m *Model) chatLines() []string {
 			out = append(out, m.routeLines(c, width)...)
 		case chatResult:
 			out = append(out, m.bubbleLines(c.Text, width, false)...)
+			if pendingFooter != nil {
+				out = append(out, pendingFooter...)
+				pendingFooter = nil
+			}
 		case chatTool:
 			if c.Tool != nil {
 				out = append(out, m.toolLines(c.Tool, width)...)
@@ -432,6 +447,9 @@ func (m *Model) chatLines() []string {
 				out = append(out, m.styles.muted.Render(l))
 			}
 		}
+	}
+	if pendingFooter != nil {
+		out = append(out, pendingFooter...)
 	}
 
 	// A reply being written: the streamed text grows inside the assistant
@@ -448,22 +466,80 @@ func (m *Model) chatLines() []string {
 
 // bubbleMaxWidth caps a chat bubble so a long answer does not become a
 // full-width wall of text on a wide terminal.
-const bubbleMaxWidth = 72
+const bubbleMaxWidth = 70
 
-// bubbleLines renders one message as a rounded bubble with a subtle tint.
-// The user's bubble is right-aligned; the assistant's is left-aligned. Text
-// wraps inside the bubble, and long words are cut rather than overflowing.
+// bubbleRow is one line inside a bubble. Code rows keep their indentation and
+// get a thin code rail instead of wrapping.
+type bubbleRow struct {
+	text string
+	code bool
+}
+
+// messageRows turns message text into bubble rows. Fenced code blocks become
+// code rows with the fences removed; prose wraps to the bubble's inner width.
+func messageRows(text string, inner int) []bubbleRow {
+	if inner < 1 {
+		inner = 1
+	}
+	var rows []bubbleRow
+	inCode := false
+	for _, raw := range strings.Split(text, "\n") {
+		trimmed := strings.TrimSpace(raw)
+		if strings.HasPrefix(trimmed, "```") {
+			if !inCode {
+				inCode = true
+				if len(rows) > 0 && rows[len(rows)-1].text != "" {
+					rows = append(rows, bubbleRow{})
+				}
+			} else {
+				inCode = false
+				if len(rows) > 0 && rows[len(rows)-1].text != "" {
+					rows = append(rows, bubbleRow{})
+				}
+			}
+			continue
+		}
+		if inCode {
+			rows = append(rows, bubbleRow{text: strings.TrimRight(raw, " \t"), code: true})
+			continue
+		}
+		if trimmed == "" {
+			rows = append(rows, bubbleRow{})
+			continue
+		}
+		for _, l := range wrapPlain(raw, inner) {
+			rows = append(rows, bubbleRow{text: l})
+		}
+	}
+	for len(rows) > 0 && rows[len(rows)-1].text == "" && !rows[len(rows)-1].code {
+		rows = rows[:len(rows)-1]
+	}
+	return rows
+}
+
+// bubbleLines renders one message as a rounded bubble with a subtle tint and
+// a side rail: the user's bubble is right-aligned with an accent rail on the
+// right, the assistant's is left-aligned with a subtle rail on the left. Text
+// wraps inside the bubble, code blocks keep a code rail, and long words are
+// cut rather than overflowing.
 func (m *Model) bubbleLines(text string, width int, user bool) []string {
 	if strings.TrimSpace(text) == "" {
 		return nil
 	}
 	margin := 1
-	maxOuter := width - 2*margin
+	rail := width >= 12
+	railW := 0
+	if rail {
+		railW = 2
+	}
+	maxOuter := width - 2*margin - railW
 	if maxOuter > bubbleMaxWidth {
 		maxOuter = bubbleMaxWidth
 	}
 	if maxOuter < 8 {
 		margin = 0
+		rail = false
+		railW = 0
 		maxOuter = width
 		if maxOuter < 4 {
 			maxOuter = 4
@@ -473,10 +549,14 @@ func (m *Model) bubbleLines(text string, width int, user bool) []string {
 	if innerMax < 1 {
 		innerMax = 1
 	}
-	wrapped := wrapPlain(text, innerMax)
+	rows := messageRows(text, innerMax)
 	natural := 0
-	for _, l := range wrapped {
-		if w := lipgloss.Width(l); w > natural {
+	for _, row := range rows {
+		w := lipgloss.Width(row.text)
+		if row.code {
+			w += 2
+		}
+		if w > natural {
 			natural = w
 		}
 	}
@@ -495,7 +575,7 @@ func (m *Model) bubbleLines(text string, width int, user bool) []string {
 		inner = 1
 	}
 	if inner != innerMax {
-		wrapped = wrapPlain(text, inner)
+		rows = messageRows(text, inner)
 	}
 
 	style := m.styles.assistantBubble
@@ -504,22 +584,42 @@ func (m *Model) bubbleLines(text string, width int, user bool) []string {
 	}
 	top := "╭" + strings.Repeat("─", outer-2) + "╮"
 	bottom := "╰" + strings.Repeat("─", outer-2) + "╯"
-	lines := make([]string, 0, len(wrapped)+2)
-	lines = append(lines, style.Render(top))
-	for _, l := range wrapped {
-		lines = append(lines, style.Render("│ "+padToWidth(l, inner)+" │"))
+	lines := make([]string, 0, len(rows)+3)
+	if width >= 24 {
+		if user {
+			lines = append(lines, spaces(maxInt(0, width-len("you")-margin))+m.styles.muted.Render("you"))
+		} else {
+			lines = append(lines, spaces(margin)+m.styles.muted.Render("omniharness"))
+		}
 	}
-	lines = append(lines, style.Render(bottom))
-
-	pad := margin
-	if user {
-		pad = width - outer - margin
+	bubble := make([]string, 0, len(rows)+2)
+	bubble = append(bubble, style.Render(top))
+	for _, row := range rows {
+		content := row.text
+		if row.code {
+			code := strings.ReplaceAll(row.text, "\t", "    ")
+			content = "│ " + clipLine(code, maxInt(1, inner-2))
+		}
+		content = padToWidth(content, inner)
+		bubble = append(bubble, style.Render("│ "+content+" │"))
 	}
-	if pad < 0 {
-		pad = 0
-	}
-	for i := range lines {
-		lines[i] = spaces(pad) + lines[i]
+	bubble = append(bubble, style.Render(bottom))
+	for _, line := range bubble {
+		if rail {
+			if user {
+				line = line + " " + m.styles.accent.Render("┃")
+			} else {
+				line = m.styles.subtle.Render("┃") + " " + line
+			}
+		}
+		pad := margin
+		if user {
+			pad = width - lipgloss.Width(line) - margin
+		}
+		if pad < 0 {
+			pad = 0
+		}
+		lines = append(lines, spaces(pad)+line)
 	}
 	return lines
 }

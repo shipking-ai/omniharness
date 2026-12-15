@@ -133,7 +133,7 @@ func lipglossWidth(s string) int {
 	return len([]rune(s))
 }
 
-var bubbleGlyphs = strings.NewReplacer("│", " ", "╭", " ", "╮", " ", "╰", " ", "╯", " ", "─", " ")
+var bubbleGlyphs = strings.NewReplacer("│", " ", "╭", " ", "╮", " ", "╰", " ", "╯", " ", "─", " ", "┃", " ")
 
 func flattenBubbles(frame string) string {
 	return strings.Join(strings.Fields(bubbleGlyphs.Replace(plain(frame))), " ")

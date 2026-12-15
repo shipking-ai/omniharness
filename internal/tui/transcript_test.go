@@ -123,7 +123,7 @@ func TestProviderLineFormat(t *testing.T) {
 		&event.ModelRespondedData{Model: "auto/best-coding", Provider: "aion", Strategy: "auto", TokensIn: 1542, TokensOut: 79, Latency: 1600 * time.Millisecond},
 	)
 	plainFrame := plain(m.View())
-	const want = "✻ Worked for 38s · 1.5k in · 79 out"
+	const want = "✻ Worked for 38s · auto/best-coding · 1.5k in · 79 out"
 	if !strings.Contains(plainFrame, want) {
 		t.Fatalf("the summary line %q is missing:\n%s", want, plainFrame)
 	}

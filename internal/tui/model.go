@@ -1420,6 +1420,13 @@ func (m *Model) summaryLine() string {
 		verb = "Worked"
 	}
 	line := "✻ " + verb + " for " + formatWorkDuration(m.turnDuration(0))
+	model := m.lastModel
+	if model == "" {
+		model = m.cfg.Models.Default
+	}
+	if model != "" {
+		line += " · " + model
+	}
 	if m.turnTokensIn > 0 || m.turnTokensOut > 0 {
 		line += " · " + formatTokens(m.turnTokensIn) + " in · " + formatTokens(m.turnTokensOut) + " out"
 	}
