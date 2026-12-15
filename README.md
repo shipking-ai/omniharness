@@ -13,7 +13,7 @@ Route once, run anywhere — plan, build, research, or turn a swarm loose.
 
 <br/>
 
-<img src=".github/assets/omniharness-demo.svg" alt="OmniHarness terminal: the centred home screen, then a task planned into three steps, run by three parallel workers, and the route lens showing which provider answered" width="720" style="max-width:100%"/>
+<img src=".github/assets/omniharness-demo.svg" alt="OmniHarness Go terminal UI rendered from real TUI frames: the home screen mode dial cycling from build to research with Ctrl+E, a task running with the spinner and model footer, and the completed answer" width="720" style="max-width:100%"/>
 
 </div>
 
@@ -23,9 +23,12 @@ Route once, run anywhere — plan, build, research, or turn a swarm loose.
 
 If you use OmniRoute, generic coding agents feel slow against it — they were built for one provider and bolt routing on afterward. OmniHarness is the other way round: **OmniRoute is the execution layer, and everything above it is native to that model.** One `provider/model` intent goes out; routing, quota, failover, and provider translation stay where they belong. The harness stays fast on your gateway and still works if you point it somewhere else.
 
-It ships as four front-ends over one core: a terminal UI, a scriptable CLI, a browser view served by
-`omniharness serve`, and a desktop window opened by `omniharness desktop`. All of them are clients of the
-same HTTP API and the same event stream — `internal/` has no idea a browser exists.
+There are two programs on one version line. `omniharness-cli` on npm is a standalone TypeScript/Ink
+terminal UI that talks to OmniRoute directly. The Go binary (`omniharness` from the release archives or
+`go build ./cmd/omniharness`) carries the Go runtime and scriptable CLI, its own terminal UI
+(`omniharness` in a terminal, `start` / `tui`), the browser view served by `omniharness serve`, and the
+desktop window opened by `omniharness desktop`. The Go terminal UI, web view and desktop window share the
+Go runtime, HTTP API and event stream — `internal/` has no idea a browser exists.
 
 It reads the repository's own instructions. `AGENTS.md` goes into the prompt (or `CLAUDE.md` or
 `GEMINI.md` when there is none), so a repo that documents how to build and test itself is not
@@ -33,8 +36,11 @@ rediscovered by trial.
 
 ## New in 2.0
 
-- **A redesigned terminal.** A centred home screen, a composer that carries its own settings, a receipt
-  under every answer, and a framed approval dialog. See [The terminal](#the-terminal).
+- **A redesigned terminal.** The npm TUI has a centred home screen, a composer that carries its own
+  settings, a receipt under every answer, and a framed approval dialog. The Go TUI has the 2.0 rounded
+  banner, mode dial, full-width composer and status row. See [The terminal](#the-terminal).
+- **Modes in both terminals.** plan · build · research · crazy cycle with `Ctrl+E` and work with
+  `/mode <name>`. See [Modes](#modes) for what each mode does in each terminal.
 - **One question per turn.** A turn that wants to write four files asks once, not four times. Every call
   still gets its own verdict, and denying one does not deny the rest.
 - **Edits that cannot land in the wrong place.** `edit_file` refuses an `old_text` that matches more than
@@ -50,36 +56,47 @@ rediscovered by trial.
 
 ## Install
 
-The npm package is the terminal UI. The Go CLI is a separate program on the
-same version line, shipped in the release archives.
+There are two separate programs on the **2.0.0** version line: the npm terminal UI
+(`omniharness-cli`) and the Go binary (runtime + scriptable CLI + Go terminal UI + web/desktop).
+Install the one you want; both use the same OmniRoute gateway.
 
-### Terminal UI (npm)
+### npm terminal UI
+
+Requires Node.js 20 or newer.
 
 ```bash
 npm install -g omniharness-cli
 ```
 
 ```bash
-omniharness            # launch the interactive TUI in the current directory
-omniharness doctor     # check the gateway connection + auth, safely
+omniharness            # launch the interactive npm TUI in the current directory
+omniharness doctor     # check the gateway connection + auth, safely (read-only)
 omniharness models     # list the routing catalog — combos · auto/* · providers
-omniharness --version  # print the installed version
-omniharness --help     # show all commands
+omniharness update     # self-update to the latest npm release
+omniharness --version  # print the installed version (2.0.0 source line)
+omniharness --help     # show all npm TUI commands
 ```
 
-### Go CLI (release archives or `go build ./cmd/omniharness`)
+### Go binary
+
+Download a release archive (linux, macOS or Windows; amd64 or arm64), or build from a checkout with
+`go build ./cmd/omniharness`. The Go binary has the scriptable CLI, the Go terminal UI and the web/desktop
+surfaces.
 
 ```bash
-omniharness setup      # first run: gateway, key, picker, one proving call, config
-omniharness doctor     # check the gateway connection + auth, safely
-omniharness doctor --fix  # show the fix plan, ask, then write only on a yes
-omniharness usage      # what each OmniRoute connection has left
+omniharness                # in a terminal: setup on first run, then open the Go TUI
+omniharness setup          # first run: gateway, key, picker, one proving call, config
+omniharness doctor         # check the gateway connection + auth, safely; writes nothing
+omniharness doctor --fix   # show the fix plan, ask, then write only on a yes
+omniharness usage          # what each OmniRoute connection has left
 omniharness run "fix the failing test"   # headless, current directory
 omniharness run "fix the test" --model free-stack  # one run, not saved
 omniharness resume <id> --model auto/cheap         # resume with another route
-omniharness stack      # choose the model combo
-omniharness serve      # browser view on loopback
-omniharness desktop    # the same view in its own window
+omniharness stack          # list the model combos and show the one in use
+omniharness start          # Go terminal UI (alias: tui)
+omniharness serve          # loopback HTTP API + browser view
+omniharness desktop        # the same view in its own window
+omniharness models | sessions | stats | diagnose <session>
 ```
 
 `omniharness setup` proves the chosen model with one cheap call before it
@@ -92,30 +109,61 @@ through a model or bare account combo (for example `free-stack`) without
 changing the saved config. The Go TUI opens the same picker with `Ctrl+O`; it
 shows the real selectable id and saves the choice.
 
-Point it at your gateway (defaults shown):
+Point either program at your gateway (defaults shown):
 
 ```bash
 export OMNIROUTE_URL=http://127.0.0.1:20128
 export OMNIROUTE_API_KEY=sk-…          # Authorization: Bearer, in memory only — never written to disk
-export OMNIROUTE_MGMT_TOKEN=sk-…       # optional: exposes OmniRoute's MCP tools to the agent
+export OMNIROUTE_MGMT_TOKEN=sk-…       # optional: OmniRoute MCP tools (npm TUI)
 ```
 
-If the key is unset, the TUI asks for it on launch and holds it in memory only. It is redacted from every surface — logs, sessions, telemetry.
+The Go runtime discovers local MCP servers configured under `[[mcp.servers]]` (stdio JSON-RPC). If the key is unset, the TUI asks for it on launch and holds it in memory only. It is redacted from every surface — logs, sessions, telemetry.
 
 ## Modes
 
-Cycle with **`Ctrl+E`**. Each reshapes the system frame and what the agent may touch.
+Both terminal UIs have the same four working modes: **plan · build · research · crazy**. The default is
+**build**. Cycle with **`Ctrl+E`**, or type `/mode <name>` (`/mode` alone reports the current mode).
+The mode changes the system frame and what the runtime will let the agent touch.
 
-| Mode | What it does | Tools | Approvals |
-|------|--------------|-------|-----------|
+### npm terminal UI
+
+The npm TUI shows the mode in its home mode dial (under the composer), in the composer's settings row,
+and in the receipt under each answer. **`Shift+Tab`** also cycles a permission mode independent of the
+working mode: **manual** (ask before writes & commands), **accept edits** (auto-approve edits; commands
+still ask), **bypass** (auto-approve everything).
+
+| Mode | What it does in the npm TUI | Tools | Approvals |
+|------|-----------------------------|-------|-----------|
 | **plan** | Investigate, name risks, produce a concrete plan | read-only | — |
-| **build** | Implement with minimal changes; a mandatory read → change → verify discipline | full | prompts on writes & commands |
+| **build** | Implement with minimal changes; read → change → verify discipline | full | prompts on writes & commands |
 | **research** | Answer with evidence from the workspace | read-only | — |
-| **crazy** | Fully autonomous. Auto-approves every call, keeps its own todo queue, and once a plan has ≥ 2 independent steps **fans them out across parallel worker agents** | full | auto |
+| **crazy** | Fully autonomous. Auto-approves every call, keeps its own todo queue, and once a plan has ≥ 2 independent steps fans them out across parallel worker agents | full | auto |
 
-**`Shift+Tab`** cycles a permission mode that is independent of the working mode — **manual** (ask before every write & command), **accept edits** (auto-approve file edits, still ask for commands), **bypass** (auto-approve everything). Crazy mode always runs as bypass.
+In the npm TUI, crazy mode always runs as bypass whatever `Shift+Tab` is set to.
+
+### Go terminal UI
+
+In the Go TUI (the installed `omniharness` binary, also opened by `start` / `tui`), **`Ctrl+E` cycles
+plan → build → research → crazy** and **`/mode <name>`** sets one directly. The mode is always visible in
+three places: the **mode dial under the home banner** (`mode  plan  ▸ build  research  crazy   Ctrl+E`,
+with the active mode in its colour and a one-line description), the **bottom hint row** (`mode build  ·
+Ctrl+E`), and the **composer prompt colour** (plan blue, build green, research amber, crazy red). `?`
+opens the shortcut list and `/help` lists the slash commands.
+
+| Mode | What it does in the Go TUI | Tools | Approvals |
+|------|----------------------------|-------|-----------|
+| **plan** | Produce a concrete plan with risks and steps; the run is treated as read-only | read-only tools only (no writes, shell or git mutations) | policy gate as configured |
+| **build** | Implement with minimal changes, inspect/verify/repair | full role tool set | policy gate as configured |
+| **research** | Answer with evidence from the workspace; read-only | read-only tools only | policy gate as configured |
+| **crazy** | Work autonomously until the task is done; verify your own work | full role tool set | policy gate as configured |
+
+Plan and research skip build/test verification because they deliberately do not change the tree. In the Go
+TUI all modes keep the policy gate and approvals: **no mode auto-approves calls**. `--yes` is the explicit
+global flag for auto-approval; it is not a mode.
 
 ## The terminal
+
+### npm terminal UI
 
 You have a task. The interface is built around that, and around nothing else:
 the default screen is the task, the answer, the work in flight, and the
@@ -222,6 +270,38 @@ Set `OMNIHARNESS_ASCII=1` for a plain-ASCII marker set, or `NO_COLOR` /
 
 </details>
 
+### Go terminal UI
+
+The Go binary opens a single-screen Bubble Tea cockpit in the terminal (bare
+`omniharness` when a config exists, or `omniharness start` / `tui`). It keeps the
+2.0 look: a rounded full-width banner with the wordmark and tips, the mode dial
+under it, a full-width composer between two rules, a right-aligned status row
+with the model, route, measured cost, quota headroom and masked key, and a dim
+hint row underneath.
+
+- **`Ctrl+E`** cycles the working mode (plan · build · research · crazy) and
+  **`/mode <name>`** sets it. The active mode shows on the home mode dial, in the
+  hint row, and in the composer prompt colour.
+- **`Ctrl+O`** expands collapsed tool output when there is any, otherwise opens
+  the model picker (local presets, account combos, gateway catalog; saves the
+  choice).
+- **`Ctrl+A`** opens saved sessions; **`Ctrl+K`** sets the OmniRoute API key;
+  **`Ctrl+T`** shows what this run can do (capabilities); **`?`** opens the
+  keyboard shortcuts; **`c` / `Ctrl+C`** cancels a running task (or quits when
+  idle).
+- Slash commands: `/help` · `/model [id]` · `/mode [plan|build|research|crazy]` ·
+  `/sessions` · `/usage` · `/clear` · `/settings` · `/status` · `/key` ·
+  `/endpoint` · `/quit`. The endpoint moved from `Ctrl+E` to `/endpoint` so
+  `Ctrl+E` is the mode key in both terminal UIs.
+- A running turn shows one spinner row (`✻ Pondering… (esc to interrupt · 12s)`),
+  tool calls as `● Read(path)` with output below, and when finished a summary
+  row (`✻ Pondered for 12s · auto/best-coding · 18.4k in · 742 out`) under the
+  answer. The status row carries the model and the route the gateway named.
+
+Keys differ between the two terminal UIs: the npm TUI has `Ctrl+K` palette,
+`Ctrl+L` lenses and `Shift+Tab` permissions; the Go TUI has the keys above and
+no permission-mode axis (approvals follow the policy gate).
+
 ## The web view and the desktop window
 
 `omniharness serve` starts a loopback HTTP API and serves a browser view from the same port. Everything it
@@ -247,8 +327,8 @@ The window is backed by a Chromium-family browser already on the machine, runnin
 its own, so it neither inherits your cookies nor disturbs a browser you already have open. There is no bundled
 runtime: Electron would add roughly 150MB to a binary whose whole point is being one file.
 
-Panes are resizable and their sizes persist. A run started anywhere — this window, the TUI, a `curl` against
-the API — shows up in all of them, because they all read the same event stream.
+Panes are resizable and their sizes persist. A run started anywhere — this window, the Go TUI, the CLI, a
+`curl` against the API — shows up in all of them, because they all read the same Go event stream.
 
 ### The HTTP API
 
@@ -298,10 +378,10 @@ you. For a repository you do not trust, run it in a container or VM.
 
 ## Architecture
 
-Four front ends over one core. `internal/gateway` is the **only** place that talks to OmniRoute — swap it for a direct provider or an in-process stub and the whole suite runs offline.
+The Go binary has one core with four client surfaces: the Go terminal UI, the scriptable CLI, the web view and the desktop window. `internal/gateway` is the **only** place that talks to OmniRoute in the Go program — swap it for a direct provider or an in-process stub and the whole Go suite runs offline. The npm TUI is a separate TypeScript program on the same version line with its own engine, talking directly to the OmniRoute gateway.
 
 ```
-  TUI (npm, Ink/React)   CLI (Go, cobra)   web view   desktop window
+  Go TUI (Bubble Tea)   CLI (Go, cobra)   web view   desktop window
                     \                 /
              ┌───────────────────────────────┐
              │          core runtime         │   wiring · lifecycle · typed event spine
@@ -313,25 +393,11 @@ Four front ends over one core. `internal/gateway` is the **only** place that tal
                           model selection (capability-based)
                                      │
                           gateway.Client  ──►  OmniRoute   ← the only boundary
+
+  npm TUI (Ink/React, separate program) ─────────►  OmniRoute
 ```
 
-The Go side (`internal/**`) carries the orchestration engine and a scriptable CLI:
-
-```bash
-omniharness setup                        # first run: gateway, key, picker, proving call, config
-omniharness doctor                       # check endpoint + auth, safely
-omniharness doctor --fix                 # show the plan, ask, then write on a yes
-omniharness usage                        # quota and credits per connection
-omniharness run "fix the failing test"   # headless, current directory
-omniharness run "fix the test" --model free-stack  # one run, not saved
-omniharness resume <id> --model auto/cheap         # resume with another route
-omniharness stack                        # choose the model combo
-omniharness stats                        # spend, tool use and outcomes — by model, tool and strategy
-omniharness diagnose <session>           # anti-patterns in a recorded run; no model is called
-omniharness serve                        # loopback HTTP API + the browser view
-omniharness desktop                      # the same harness in its own window
-omniharness sessions | models | stats
-```
+The Go side (`internal/**`) carries the orchestration engine, the Go terminal UI (`internal/tui`) and a scriptable CLI. The commands are in [Install](#install); `stack` lists combos and the current one, and `stack set <combo>` saves a new one. `run`/`resume` accept `--model`, `doctor` accepts `--fix`, and `start`/`tui` open the Go terminal UI.
 
 Prebuilt binaries ship with every [release](https://github.com/shipking-ai/omniharness/releases) — linux, macOS and Windows, amd64 and arm64. Download the archive for your platform, or build from a checkout with `go build ./cmd/omniharness`.
 
@@ -341,19 +407,24 @@ Each release carries a `SHA256SUMS` file:
 sha256sum -c SHA256SUMS --ignore-missing
 ```
 
-Note these are two different programs on a shared version line: `omniharness-cli` on npm is the terminal UI, and the release archives are this Go CLI.
+Note these are two different programs on a shared version line: `omniharness-cli` on npm is the standalone TypeScript terminal UI, and the release archives are the Go binary (runtime, Go terminal UI, scriptable CLI, web view and desktop window).
 
 Full write-up: [`docs/architecture.md`](docs/architecture.md).
 
 ## Development
 
 ```bash
-# TypeScript CLI
+# TypeScript CLI (npm terminal UI)
 cd npm && npm install && npm test && npm run build
 
 # Go core
 gofmt -l ./cmd ./internal && go vet ./... && go test ./...
 bash scripts/check-versions.sh           # Go, npm and docs agree on the version
+
+# Demo SVG: render the real Go TUI frames, then verify the SVG text matches
+UPDATE_TUI_DEMO=1 go test ./internal/tui -run TestWriteDemoSVG -count=1
+python3 scripts/record-tui-demo.py       # wrapper for the command above
+go test ./internal/tui -run TestDemoSVGMatchesTUI -count=1
 ```
 
 Every pull request runs [`ci.yml`](.github/workflows/ci.yml) — gofmt, `go vet`, the Go suite on Linux, macOS and Windows, and the TypeScript suite + build — and all four checks (`go`, `npm`, `platforms (macos-latest)`, `platforms (windows-latest)`) are required to merge. That is where the Go side is gated. A push to `main` that changes shipped code then runs [`publish.yml`](.github/workflows/publish.yml), which re-runs the TypeScript suite, publishes `omniharness-cli` via npm **trusted publishing (OIDC)** — no token is stored, provenance is attached automatically — then cross-compiles the Go CLI for all six targets and attaches them to a tagged GitHub release with notes generated from that release's commits.

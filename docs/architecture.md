@@ -110,10 +110,10 @@ cmd/omniharness        entry point
 internal/event         typed event system (spine)
 internal/config        TOML config + validation
 internal/session       session/task/agent persistence (SQLite, modernc)
-internal/task          Task model + Analyzer → TaskProfile
+internal/task          Task model + Analyzer → TaskProfile + working modes (plan/build/research/crazy)
 internal/strategy      strategy selection from profile
 internal/orchestrator  task-graph scheduler, worker pool, result synthesis
-internal/agent         agent runtime, roles, lifecycle state machine
+internal/agent         agent runtime, roles, lifecycle state machine, mode prompts + read-only tool gating
 internal/model         capability-based model selection
 internal/gateway       OmniRoute OpenAI-compatible client
 internal/context       context engine + composer
@@ -134,9 +134,10 @@ internal/cli/webui     the two browser surfaces, go:embed-ed into the binary
   scene.js               the web view's WebGL backdrop
   desktop.html/.js       the desktop shell: timeline, route, details, palette
   route.js               the desktop shell's 3D graph of what actually ran
-internal/tui           Bubble Tea cockpit (consumer of events)
+internal/tui           Go terminal UI: Bubble Tea cockpit (consumer of events; mode dial, Ctrl+O model picker)
 internal/combo         model-combo registry (auto/* routing combos + catalog)
 internal/version       build info
+npm/                   standalone TypeScript terminal UI (Ink/React, own engine + MCP path)
 ```
 
 Dependency direction is downward only; `event` and `config` are leaves. No cycles.
@@ -233,9 +234,10 @@ Dependency direction is downward only; `event` and `config` are leaves. No cycle
   a real planning stage instead of a diagram box: creative-iterate's make step
   declares `external_tool`, because producing an asset is not something the
   native filesystem tools can do.
-- **TUI is a consumer.** All state flows through the runtime event bus; the TUI renders
-  and sends control commands (pause/cancel/approve) only.
-- **The "stack" is the model combo.** `omniharness stack` (and the TUI `p` picker)
+- **The Go TUI is a consumer.** All state flows through the runtime event bus; the Go TUI
+  renders it and sends control commands (pause/cancel/approve) only. The npm TUI is a separate
+  program with its own engine.
+- **The "stack" is the model combo.** `omniharness stack` (and the TUI `Ctrl+O` model picker)
   selects the model combo the harness routes through: an OmniRoute `auto/*` routing
   combo or a specific `provider/model` id. The list comes from the live `/v1/models`
   catalog (`internal/combo` curates it: best-* first, then pro-*, then specific
@@ -349,8 +351,18 @@ All eleven landed; each maps to a package under `internal/` with its own tests.
 10. Benchmark
 11. Hardening (concurrency, security, UX, docs, regression)
 
-The terminal UI users actually run is the TypeScript one under `npm/`; the Go
-`internal/tui` cockpit is the original and still builds.
+There are two terminal UIs on the shared 2.0.0 version line: the standalone
+TypeScript one under `npm/` (its own engine, talking directly to OmniRoute), and
+the Go terminal UI in `internal/tui` (Bubble Tea, part of the Go binary and a
+consumer of the Go runtime event bus). Both have the same four working modes
+(plan · build · research · crazy) on `Ctrl+E` / `/mode <name>`. In the Go
+runtime the mode is carried in `task.Spec.Mode`: plan and research filter the
+agent to read-only tools, prepend a mode-specific system frame, clear
+`ModifiesFiles` and skip verification. The Go TUI shows the mode on its home
+dial under the banner, in the bottom hint row, in the composer prompt colour and
+in the help overlay; `Ctrl+E` no longer edits the endpoint (that is `/endpoint`).
+The npm TUI has its own modes, permission axis (`Shift+Tab`) and crazy-mode
+fan-out; the Go TUI keeps approvals on the policy gate in every mode.
 
 ## 7. OmniRoute authentication (verified from the runtime)
 
@@ -664,9 +676,11 @@ below) with a real model inference:
 
 ## 11. Front-end surfaces
 
-Four front-ends, one core. The TUI and the CLI are in-process; the web view and
-the desktop window are HTTP clients of `omniharness serve`. `internal/` has no
-idea a browser exists.
+The Go binary has four surfaces over one core: the Go TUI and the CLI are
+in-process, while the web view and the desktop window are HTTP clients of
+`omniharness serve`. `internal/` has no idea a browser exists. The npm TUI is a
+separate TypeScript program on the same version line, with its own engine and
+its own MCP path over OmniRoute's HTTP gateway.
 
 `/` and `/desktop` are separate documents rather than one page with a mode
 flag, because their layouts have nothing in common: a tab wants one readable
