@@ -5,13 +5,13 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -270,25 +270,111 @@ func parseDemoANSI(line string) []demoRun {
 	return runs
 }
 
+const (
+	demoPadX        = 24.0
+	demoPadTop      = 58.0
+	demoLineH       = 17.5
+	demoFontSize    = 12.5
+	demoColW        = 7.52
+	demoHold        = 3.0
+	demoCellTopBias = 3.5
+	demoBg          = "#0e1016"
+	demoChrome      = "#14171f"
+	demoEdge        = "#262b38"
+)
+
+// demoBG is one contiguous run of background-filled cells in a TUI row.
+type demoBG struct {
+	Col   int
+	Cols  int
+	Color string
+}
+
+// demoBGBlock is one contiguous block of background-filled cells, merged over
+// rows as well as columns, so the user bubble is drawn as one fill rect.
+type demoBGBlock struct {
+	Row, Rows int
+	Col, Cols int
+	Color     string
+}
+
+// demoRowBackgrounds turns the styled runs of one TUI row into filled cell
+// spans, using the same cell widths lipgloss uses for the layout. Adjacent
+// runs with the same background become one span.
+func demoRowBackgrounds(runs []demoRun) []demoBG {
+	var spans []demoBG
+	col := 0
+	for _, run := range runs {
+		w := lipgloss.Width(run.Text)
+		if w == 0 {
+			continue
+		}
+		if run.Style.bg != "" {
+			if n := len(spans); n > 0 && spans[n-1].Col+spans[n-1].Cols == col && spans[n-1].Color == run.Style.bg {
+				spans[n-1].Cols += w
+			} else {
+				spans = append(spans, demoBG{Col: col, Cols: w, Color: run.Style.bg})
+			}
+		}
+		col += w
+	}
+	return spans
+}
+
+// demoBackgroundBlocks merges row spans into contiguous blocks. A bubble's
+// three filled rows become one rect instead of five abutting fragments.
+func demoBackgroundBlocks(rows [][]demoRun) []demoBGBlock {
+	var blocks []demoBGBlock
+	for row, runs := range rows {
+		for _, span := range demoRowBackgrounds(runs) {
+			merged := false
+			for i := range blocks {
+				b := &blocks[i]
+				if b.Col == span.Col && b.Cols == span.Cols && b.Color == span.Color && b.Row+b.Rows == row {
+					b.Rows++
+					merged = true
+					break
+				}
+			}
+			if !merged {
+				blocks = append(blocks, demoBGBlock{Row: row, Rows: 1, Col: span.Col, Cols: span.Cols, Color: span.Color})
+			}
+		}
+	}
+	return blocks
+}
+
+// trimDemoRunsRight removes trailing spaces from a row so the SVG text spans
+// only the visible part of the line. Leading spaces stay to keep alignment.
+func trimDemoRunsRight(runs []demoRun) []demoRun {
+	out := append([]demoRun(nil), runs...)
+	for len(out) > 0 {
+		trimmed := strings.TrimRight(out[len(out)-1].Text, " \t")
+		if trimmed != "" {
+			out[len(out)-1].Text = trimmed
+			break
+		}
+		out = out[:len(out)-1]
+	}
+	return out
+}
+
+func demoRunsWidth(runs []demoRun) int {
+	total := 0
+	for _, run := range runs {
+		total += lipgloss.Width(run.Text)
+	}
+	return total
+}
+
 func renderDemoSVG(frames []demoFrame) string {
-	const (
-		padX   = 24.0
-		padTop = 58.0
-		lineH  = 17.5
-		fontSz = 12.5
-		colW   = 7.52
-		hold   = 3.0
-		bg     = "#0e1016"
-		chrome = "#14171f"
-		edge   = "#262b38"
-	)
-	width := int(padX*2 + colW*demoCols)
-	height := int(padTop + lineH*demoRows + 22)
-	total := hold * float64(len(frames))
+	width := int(demoPadX*2 + demoColW*demoCols)
+	height := int(demoPadTop + demoLineH*demoRows + 22)
+	total := demoHold * float64(len(frames))
 	var b strings.Builder
-	fmt.Fprintf(&b, `<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="%.1f" role="img" aria-label="OmniHarness Go terminal UI: the home mode dial cycling from build to research with Ctrl+E, a task running with the spinner and model footer, and the completed answer">`+"\n", width, height, width, height, fontSz)
-	fmt.Fprintf(&b, `  <rect x="0.5" y="0.5" width="%d" height="%d" rx="12" fill="%s" stroke="%s"/>`+"\n", width-1, height-1, bg, edge)
-	fmt.Fprintf(&b, `  <path d="M12 0.5 H%d A11.5 11.5 0 0 1 %d 12 V40 H0.5 V12 A11.5 11.5 0 0 1 12 0.5 Z" fill="%s" stroke="%s"/>`+"\n", width-12, width-1, chrome, edge)
+	fmt.Fprintf(&b, `<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="%.1f" role="img" aria-label="OmniHarness Go terminal UI: the home mode dial cycling from build to research with Ctrl+E, a task running with the spinner and model footer, and the completed answer">`+"\n", width, height, width, height, demoFontSize)
+	fmt.Fprintf(&b, `  <rect x="0.5" y="0.5" width="%d" height="%d" rx="12" fill="%s" stroke="%s"/>`+"\n", width-1, height-1, demoBg, demoEdge)
+	fmt.Fprintf(&b, `  <path d="M12 0.5 H%d A11.5 11.5 0 0 1 %d 12 V40 H0.5 V12 A11.5 11.5 0 0 1 12 0.5 Z" fill="%s" stroke="%s"/>`+"\n", width-12, width-1, demoChrome, demoEdge)
 	b.WriteString(`  <circle cx="24" cy="20.5" r="6" fill="#f2637e"/>` + "\n")
 	b.WriteString(`  <circle cx="46" cy="20.5" r="6" fill="#e6b955"/>` + "\n")
 	b.WriteString(`  <circle cx="68" cy="20.5" r="6" fill="#8fd66f"/>` + "\n")
@@ -319,23 +405,30 @@ func renderDemoSVG(frames []demoFrame) string {
 		fmt.Fprintf(&b, `    <animate attributeName="opacity" dur="%.1fs" repeatCount="indefinite" values="%s" keyTimes="%s"/>`+"\n", total, strings.Join(valueStrings, ";"), strings.Join(timeStrings, ";"))
 
 		lines := strings.Split(frame.Raw, "\n")
+		rowRuns := make([][]demoRun, len(lines))
 		for row, line := range lines {
-			runs := parseDemoANSI(line)
-			baseline := padTop + lineH*float64(row)
-			col := 0
-			for _, run := range runs {
-				widthCols := utf8.RuneCountInString(run.Text)
-				if run.Style.bg != "" && widthCols > 0 {
-					fmt.Fprintf(&b, `    <rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" fill="%s"/>`+"\n",
-						padX+float64(col)*colW, baseline-lineH+3.5, float64(widthCols)*colW, lineH, run.Style.bg)
-				}
-				col += widthCols
-			}
-			if strings.TrimSpace(plainLine(line)) == "" {
+			rowRuns[row] = parseDemoANSI(line)
+		}
+		// Emit every filled cell block before the text, one rounded-free rect
+		// per contiguous block on the TUI's cell grid.
+		for _, block := range demoBackgroundBlocks(rowRuns) {
+			x := demoPadX + float64(block.Col)*demoColW
+			y := demoPadTop + demoLineH*float64(block.Row) - demoLineH + demoCellTopBias
+			fmt.Fprintf(&b, `    <rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" fill="%s"/>`+"\n",
+				x, y, float64(block.Cols)*demoColW, demoLineH*float64(block.Rows), block.Color)
+		}
+		// textLength pins every glyph to the same column grid as the rects, so
+		// the rounded border and the bubble fill share edges in any browser
+		// font, instead of drifting with the font's own advance width.
+		for row, runs := range rowRuns {
+			visible := trimDemoRunsRight(runs)
+			if len(visible) == 0 {
 				continue
 			}
-			fmt.Fprintf(&b, `    <text x="%.1f" y="%.1f" data-row="%d" xml:space="preserve">`, padX, baseline, row)
-			for _, run := range runs {
+			baseline := demoPadTop + demoLineH*float64(row)
+			textLen := float64(demoRunsWidth(visible)) * demoColW
+			fmt.Fprintf(&b, `    <text x="%.1f" y="%.1f" data-row="%d" xml:space="preserve" textLength="%.2f" lengthAdjust="spacingAndGlyphs">`, demoPadX, baseline, row, textLen)
+			for _, run := range visible {
 				weight := ""
 				if run.Style.bold {
 					weight = ` font-weight="600"`
@@ -378,14 +471,37 @@ func minFloat(a, b float64) float64 {
 
 // --- verification -----------------------------------------------------------
 
-// parseDemoSVG collects the text rows of each animated frame from the SVG.
-func parseDemoSVG(text string) (map[string][]string, error) {
+type demoRectSVG struct {
+	X, Y, Width, Height float64
+	Fill                string
+}
+
+// demoFrameSVG is the parsed form of one animated frame in the demo SVG.
+type demoFrameSVG struct {
+	Rows          []string
+	TextLengths   map[int]float64
+	LengthAdjusts map[int]string
+	Rects         []demoRectSVG
+	Fills         map[string]bool
+}
+
+// parseDemoSVG collects the text rows, background rects, column pinning and
+// colours of each animated frame from the SVG.
+func parseDemoSVG(text string) (map[string]*demoFrameSVG, error) {
 	dec := xml.NewDecoder(strings.NewReader(text))
-	frames := map[string][]string{}
+	frames := map[string]*demoFrameSVG{}
 	currentFrame := ""
 	var currentRow strings.Builder
 	rowIndex := 0
 	inText := false
+	attr := func(attrs []xml.Attr, name string) string {
+		for _, a := range attrs {
+			if a.Name.Local == name {
+				return a.Value
+			}
+		}
+		return ""
+	}
 	for {
 		tok, err := dec.Token()
 		if err == io.EOF {
@@ -396,20 +512,43 @@ func parseDemoSVG(text string) (map[string][]string, error) {
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
-			if t.Name.Local == "g" {
-				for _, a := range t.Attr {
-					if a.Name.Local == "data-frame" {
-						currentFrame = a.Value
-						frames[currentFrame] = make([]string, demoRows)
+			switch t.Name.Local {
+			case "g":
+				if name := attr(t.Attr, "data-frame"); name != "" {
+					currentFrame = name
+					frames[name] = &demoFrameSVG{
+						Rows:          make([]string, demoRows),
+						TextLengths:   map[int]float64{},
+						LengthAdjusts: map[int]string{},
+						Fills:         map[string]bool{},
 					}
 				}
-			}
-			if t.Name.Local == "text" && currentFrame != "" {
-				for _, a := range t.Attr {
-					if a.Name.Local == "data-row" {
-						rowIndex = atoiOrZero(a.Value)
+			case "rect":
+				if currentFrame != "" {
+					x, _ := strconv.ParseFloat(attr(t.Attr, "x"), 64)
+					y, _ := strconv.ParseFloat(attr(t.Attr, "y"), 64)
+					w, _ := strconv.ParseFloat(attr(t.Attr, "width"), 64)
+					h, _ := strconv.ParseFloat(attr(t.Attr, "height"), 64)
+					fill := attr(t.Attr, "fill")
+					frames[currentFrame].Rects = append(frames[currentFrame].Rects, demoRectSVG{X: x, Y: y, Width: w, Height: h, Fill: fill})
+					frames[currentFrame].Fills[fill] = true
+				}
+			case "tspan":
+				if currentFrame != "" {
+					frames[currentFrame].Fills[attr(t.Attr, "fill")] = true
+				}
+			case "text":
+				if currentFrame != "" {
+					if rowAttr := attr(t.Attr, "data-row"); rowAttr != "" {
+						rowIndex = atoiOrZero(rowAttr)
 						currentRow.Reset()
 						inText = true
+						if tl := attr(t.Attr, "textLength"); tl != "" {
+							if v, err := strconv.ParseFloat(tl, 64); err == nil {
+								frames[currentFrame].TextLengths[rowIndex] = v
+							}
+						}
+						frames[currentFrame].LengthAdjusts[rowIndex] = attr(t.Attr, "lengthAdjust")
 					}
 				}
 			}
@@ -419,8 +558,8 @@ func parseDemoSVG(text string) (map[string][]string, error) {
 			}
 		case xml.EndElement:
 			if t.Name.Local == "text" && inText {
-				if rowIndex >= 0 && rowIndex < len(frames[currentFrame]) {
-					frames[currentFrame][rowIndex] = currentRow.String()
+				if rowIndex >= 0 && rowIndex < len(frames[currentFrame].Rows) {
+					frames[currentFrame].Rows[rowIndex] = currentRow.String()
 				}
 				inText = false
 			}
@@ -456,7 +595,9 @@ func TestWriteDemoSVG(t *testing.T) {
 }
 
 // TestDemoSVGMatchesTUI checks that every text row in the committed SVG is
-// exactly the row Model.View() prints for that frame, and that both copies
+// exactly the row Model.View() prints for that frame, that its background
+// rects are the exact cells the TUI fills (one block per contiguous bubble),
+// that every text row is pinned to the same cell grid, and that both copies
 // are identical.
 func TestDemoSVGMatchesTUI(t *testing.T) {
 	frames := buildDemoFrames(t)
@@ -479,11 +620,15 @@ func TestDemoSVGMatchesTUI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse SVG: %v", err)
 	}
+	userFill := strings.ToLower(darkPalette.userBg)
+	userBorder := strings.ToLower(darkPalette.accent)
+	userText := strings.ToLower(darkPalette.userFg)
+	frameRuns := map[string][][]demoRun{}
 	for _, frame := range frames {
 		if !strings.Contains(frame.Raw, "\x1b[") {
 			t.Fatalf("frame %s has no ANSI colour: Model.View() did not render in truecolor", frame.Name)
 		}
-		rows, ok := svgFrames[frame.Name]
+		gotFrame, ok := svgFrames[frame.Name]
 		if !ok {
 			t.Fatalf("SVG is missing frame %q", frame.Name)
 		}
@@ -491,12 +636,97 @@ func TestDemoSVGMatchesTUI(t *testing.T) {
 		if len(want) != demoRows {
 			t.Fatalf("frame %s has %d rows, want %d", frame.Name, len(want), demoRows)
 		}
+		lines := strings.Split(frame.Raw, "\n")
+		rowRuns := make([][]demoRun, len(lines))
+		for row, line := range lines {
+			rowRuns[row] = parseDemoANSI(line)
+		}
+		frameRuns[frame.Name] = rowRuns
 		for row, line := range want {
 			wantRow := strings.TrimRight(line, " ")
-			gotRow := strings.TrimRight(rows[row], " ")
+			gotRow := strings.TrimRight(gotFrame.Rows[row], " ")
 			if gotRow != wantRow {
 				t.Fatalf("frame %s row %d text differs from Model.View():\n got: %q\nwant: %q", frame.Name, row, gotRow, wantRow)
 			}
+			if strings.TrimSpace(wantRow) == "" {
+				if _, ok := gotFrame.TextLengths[row]; ok {
+					t.Fatalf("frame %s row %d: blank row has textLength", frame.Name, row)
+				}
+				continue
+			}
+			wantLen := float64(lipgloss.Width(wantRow)) * demoColW
+			gotLen, ok := gotFrame.TextLengths[row]
+			if !ok {
+				t.Fatalf("frame %s row %d: <text> has no textLength; SVG glyph columns would not match the TUI cell grid", frame.Name, row)
+			}
+			if math.Abs(gotLen-wantLen) > 0.1 {
+				t.Fatalf("frame %s row %d: textLength %.2f, want %.2f for %d columns", frame.Name, row, gotLen, wantLen, lipgloss.Width(wantRow))
+			}
+			if gotFrame.LengthAdjusts[row] != "spacingAndGlyphs" {
+				t.Fatalf("frame %s row %d: lengthAdjust = %q, want spacingAndGlyphs", frame.Name, row, gotFrame.LengthAdjusts[row])
+			}
+		}
+		// The SVG background must be the exact cells the TUI fills with the
+		// exact ANSI colours, merged into one rect per contiguous block.
+		wantBlocks := demoBackgroundBlocks(rowRuns)
+		gotRects := gotFrame.Rects
+		if len(gotRects) != len(wantBlocks) {
+			t.Fatalf("frame %s: SVG has %d background rects, want %d contiguous blocks", frame.Name, len(gotRects), len(wantBlocks))
+		}
+		for i, wantBlock := range wantBlocks {
+			gotRect := gotRects[i]
+			wantX := demoPadX + float64(wantBlock.Col)*demoColW
+			wantY := demoPadTop + demoLineH*float64(wantBlock.Row) - demoLineH + demoCellTopBias
+			wantW := float64(wantBlock.Cols) * demoColW
+			wantH := demoLineH * float64(wantBlock.Rows)
+			if gotRect.Fill != wantBlock.Color ||
+				math.Abs(gotRect.X-wantX) > 0.1 ||
+				math.Abs(gotRect.Y-wantY) > 0.1 ||
+				math.Abs(gotRect.Width-wantW) > 0.1 ||
+				math.Abs(gotRect.Height-wantH) > 0.1 {
+				t.Fatalf("frame %s background rect %d = %+v, want fill %s x %.2f y %.2f w %.2f h %.2f",
+					frame.Name, i, gotRect, wantBlock.Color, wantX, wantY, wantW, wantH)
+			}
+		}
+	}
+	// The user bubble must use the TUI's dark-theme fill/border/text colours
+	// and be one full three-row fill block, not a fragment wider than its box.
+	for _, name := range []string{"working", "completed"} {
+		got := svgFrames[name]
+		if got == nil {
+			t.Fatalf("SVG is missing frame %q", name)
+		}
+		if !got.Fills[userFill] || !got.Fills[userBorder] || !got.Fills[userText] {
+			t.Fatalf("frame %s SVG colours = %v, want user bubble fill %s, border %s, text %s", name, got.Fills, userFill, userBorder, userText)
+		}
+		bubbleRects := 0
+		for _, rect := range got.Rects {
+			if rect.Fill == userFill {
+				bubbleRects++
+				if math.Abs(rect.Height-3*demoLineH) > 0.1 {
+					t.Errorf("frame %s user bubble fill height %.2f, want full 3 rows (%.2f)", name, rect.Height, 3*demoLineH)
+				}
+			}
+		}
+		if bubbleRects != 1 {
+			t.Errorf("frame %s has %d user bubble fill rects, want 1", name, bubbleRects)
+		}
+		sawBorder, sawText := false, false
+		for row := 1; row <= 3; row++ {
+			for _, run := range frameRuns[name][row] {
+				if run.Style.bg != userFill {
+					continue
+				}
+				if run.Style.fg == userBorder {
+					sawBorder = true
+				}
+				if run.Style.fg == userText {
+					sawText = true
+				}
+			}
+		}
+		if !sawBorder || !sawText {
+			t.Fatalf("frame %s TUI user bubble runs: border colour %s present=%v, text colour %s present=%v", name, userBorder, sawBorder, userText, sawText)
 		}
 	}
 }
