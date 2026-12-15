@@ -16,6 +16,7 @@ import (
 	"omniharness/internal/combo"
 	"omniharness/internal/config"
 	"omniharness/internal/event"
+	"omniharness/internal/fault"
 	"omniharness/internal/gateway"
 	"omniharness/internal/policy"
 	"omniharness/internal/runtime"
@@ -64,6 +65,7 @@ type chatKind int
 const (
 	chatUser chatKind = iota
 	chatHarness
+	chatRoute
 	chatResult
 	chatError
 )
@@ -185,9 +187,17 @@ type Model struct {
 	repairs        int
 	conversation   []chatLine
 	frame          int
-	stream         string
-	streamFull     string
-	streamIdx      int
+	// turnStart is when the current prompt was sent, used for the route
+	// line's time when the gateway did not report a latency.
+	turnStart time.Time
+	// turnRouteIdx is the index in conversation of this turn's single route
+	// line, or -1 when there is none yet.
+	turnRouteIdx int
+	// liveWorking is true while a model call for this turn is in flight: the
+	// route line shows a working marker until the reply lands.
+	liveWorking bool
+	// liveProvider is the provider named by the streamed reply as it arrives.
+	liveProvider string
 	// previewText is the model's reply as it arrives from a streamed call,
 	// shown while the call is still open. previewModel names who is writing.
 	previewText  string
@@ -285,6 +295,7 @@ func New(cfg config.Config, rt *runtime.Runtime, configPath string) *Model {
 		status:       task.StatusPending,
 		styles:       styles,
 		modelStatID:  map[string]int{},
+		turnRouteIdx: -1,
 	}
 }
 
@@ -452,12 +463,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tickMsg:
 		m.frame++
-		if m.streamIdx < len(m.streamFull) {
-			m.streamIdx += 5
-			if m.streamIdx > len(m.streamFull) {
-				m.streamIdx = len(m.streamFull)
-			}
-			m.stream = m.streamFull[:m.streamIdx]
+		if m.liveWorking {
+			m.setTurnRoute(m.workingLine())
 		}
 		if m.sessionID != "" {
 			if mm, err := telemetry.ForSession(m.rt.Store, m.sessionID); err == nil {
@@ -518,9 +525,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.lastModel = ""
 		m.modelStats = nil
 		m.modelStatID = map[string]int{}
-		m.streamFull = ""
-		m.stream = ""
-		m.streamIdx = 0
+		m.turnStart = time.Now()
+		m.turnRouteIdx = -1
+		m.liveWorking = false
+		m.liveProvider = ""
 		return m, nil
 
 	case taskDoneMsg:
@@ -528,17 +536,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.cancel = nil
 		if msg.Task != nil {
 			m.status = msg.Task.Status
+			if msg.Task.Result != nil {
+				m.addAnswer(resultText(msg.Task))
+			}
 		} else if msg.Err != nil {
 			m.status = task.StatusFailed
+			m.chat(chatError, msg.Err.Error())
 		}
+		m.stopWorking()
 		m.refreshSessions()
-		if msg.Task != nil {
-			if full := resultText(msg.Task); full != "" {
-				m.streamFull = full
-				m.streamIdx = 0
-				m.stream = ""
-			}
-		}
 		return m, nil
 
 	case sessionsMsg:
@@ -962,18 +968,23 @@ func (m *Model) applyEvent(e event.Event) {
 		decode(e, &d)
 		m.prompt = d.Prompt
 		m.chat(chatUser, truncate(d.Prompt, 500))
+		m.turnStart = time.Now()
+		m.turnRouteIdx = -1
+		m.liveProvider = ""
+		m.liveWorking = true
+		m.setTurnRoute(m.workingLine())
 	case event.StrategySelected:
 		var d event.StrategySelectedData
 		decode(e, &d)
 		m.strategy = d.Strategy
 		m.strategyReason = d.Reason
 		m.steps = d.Steps
-		m.chat(chatHarness, "strategy: "+d.Strategy+" — "+d.Reason)
+		m.internal("strategy: " + d.Strategy + " — " + d.Reason)
 	case event.AgentCreated:
 		var d event.AgentCreatedData
 		decode(e, &d)
 		m.agents = append(m.agents, agentRow{ID: shortID(e.AgentID), Role: d.Role, Model: d.Model, State: "created"})
-		m.chat(chatHarness, "agent ready · "+d.Role+" ("+d.Model+")")
+		m.internal("agent ready · " + d.Role + " (" + d.Model + ")")
 	case event.AgentUpdated, event.AgentCompleted, event.AgentFailed, event.AgentCancelled, event.AgentPaused:
 		var d event.AgentStateData
 		decode(e, &d)
@@ -983,6 +994,15 @@ func (m *Model) applyEvent(e event.Event) {
 		decode(e, &d)
 		m.previewModel = d.Model
 		m.previewText += d.Text
+		if d.Model != "" {
+			m.lastModel = d.Model
+		}
+		if d.Provider != "" {
+			m.lastProvider = d.Provider
+			m.liveProvider = d.Provider
+		}
+		m.liveWorking = true
+		m.setTurnRoute(m.workingLine())
 	case event.ModelResponded:
 		var d event.ModelRespondedData
 		decode(e, &d)
@@ -995,33 +1015,45 @@ func (m *Model) applyEvent(e event.Event) {
 		m.lastProvider = d.Provider
 		m.lastStrategy = d.Strategy
 		m.lastAttempts = d.Attempts
+		if d.Provider != "" {
+			m.liveProvider = d.Provider
+		}
 		m.recordModelStat(d.Model, func(s *modelStat) {
 			s.TokensIn += d.TokensIn
 			s.TokensOut += d.TokensOut
 			s.Cost += d.CostUSD
 			s.LastState = "ok"
 		})
-		m.chat(chatHarness, replyLine(d))
+		m.liveWorking = false
+		m.setTurnRoute(m.finalRouteLine(d))
+		m.internal(replyLine(d))
 	case event.RepairStarted:
 		var d event.RepairData
 		decode(e, &d)
 		m.repairs++
-		m.chat(chatHarness, fmt.Sprintf("repair #%d — %s", d.Attempt, d.Strategy))
+		m.internal(fmt.Sprintf("repair #%d — %s", d.Attempt, d.Strategy))
 	case event.TaskCompleted:
 		var d event.TaskCompletedData
 		decode(e, &d)
 		m.status = task.StatusCompleted
-		if d.Summary != "" {
-			m.prompt = d.Summary
-			m.chat(chatResult, d.Summary)
+		text := d.Summary
+		if text == "" {
+			text = d.Output
 		}
+		if text != "" {
+			m.prompt = text
+			m.addAnswer(text)
+		}
+		m.stopWorking()
 	case event.TaskFailed:
 		var d event.TaskFailedData
 		decode(e, &d)
 		m.status = task.StatusFailed
+		m.stopWorking()
 		m.chat(chatError, "task failed: "+truncate(d.Error, 300))
 	case event.TaskCancelled:
 		m.status = task.StatusCancelled
+		m.stopWorking()
 		m.chat(chatHarness, "task cancelled")
 	case event.TaskStarted:
 		var d event.TaskStateData
@@ -1031,6 +1063,10 @@ func (m *Model) applyEvent(e event.Event) {
 		var d event.ModelRequestedData
 		decode(e, &d)
 		m.lastModel = d.Model
+		if d.Provider != "" {
+			m.lastProvider = d.Provider
+			m.liveProvider = d.Provider
+		}
 		m.recordModelStat(d.Model, func(s *modelStat) {
 			s.Calls++
 			s.LastState = "requested"
@@ -1039,10 +1075,12 @@ func (m *Model) applyEvent(e event.Event) {
 			}
 		})
 		if d.Reason != "" {
-			m.chat(chatHarness, "model request "+d.Model+" ("+d.Reason+")")
+			m.internal("model request " + d.Model + " (" + d.Reason + ")")
 		} else {
-			m.chat(chatHarness, "model request "+d.Model)
+			m.internal("model request " + d.Model)
 		}
+		m.liveWorking = true
+		m.setTurnRoute(m.workingLine())
 	case event.ModelFailed:
 		var d event.ModelFailedData
 		decode(e, &d)
@@ -1051,11 +1089,12 @@ func (m *Model) applyEvent(e event.Event) {
 			s.Failures++
 			s.LastState = "failed"
 		})
+		m.stopWorking()
 		m.chat(chatError, "model failed "+d.Model+": "+truncate(d.Error, 200))
 	case event.ToolRequested:
 		var d event.ToolRequestedData
 		decode(e, &d)
-		m.chat(chatHarness, "tool "+d.Tool+" ["+d.Risk+"]")
+		m.internal("tool " + d.Tool + " [" + d.Risk + "]")
 	case event.ToolFailed:
 		var d event.ToolFailedData
 		decode(e, &d)
@@ -1063,7 +1102,7 @@ func (m *Model) applyEvent(e event.Event) {
 	case event.EvaluationComplete:
 		var d event.EvaluationCompletedData
 		decode(e, &d)
-		m.chat(chatHarness, "verified: "+d.Evaluator+" -> "+d.Outcome)
+		m.internal("verified: " + d.Evaluator + " -> " + d.Outcome)
 	case event.ProviderLost:
 		// A provider dying mid-run narrows what the agent can still do. It
 		// does not fail the task, so nothing else stops to say so — which is
@@ -1106,9 +1145,137 @@ func (m *Model) recordModelStat(id string, mutate func(*modelStat)) {
 	mutate(&m.modelStats[idx])
 }
 
-// replyLine is one reply as the chat shows it: the model, the route the
-// gateway named, and a cost only when one was measured. A "$0.0000" for an
-// unpriced reply reads as "this call was free".
+// internal adds a diagnostic line to the transcript only when verbose is on
+// (--verbose or OMNIHARNESS_DEBUG=1). The default transcript stays the
+// prompt, one route line and the answer.
+func (m *Model) internal(text string) {
+	if fault.Verbose() {
+		m.chat(chatHarness, text)
+	}
+}
+
+// addAnswer puts the answer in the transcript once. A turn can deliver the
+// same text twice — the completion event and the finished task — and the
+// completion event may carry a shortened summary; the longer text wins and
+// the copy is replaced, never repeated.
+func (m *Model) addAnswer(text string) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return
+	}
+	for i := len(m.conversation) - 1; i >= 0; i-- {
+		c := m.conversation[i]
+		if c.Kind == chatUser {
+			break
+		}
+		if c.Kind != chatResult {
+			continue
+		}
+		if c.Text != text && strings.HasPrefix(text, c.Text) {
+			m.conversation[i].Text = text
+		}
+		return
+	}
+	m.chat(chatResult, text)
+}
+
+// setTurnRoute keeps at most one route line for the current turn: it updates
+// the line in place, removes it when text is empty, and inserts it before an
+// answer that is already present.
+func (m *Model) setTurnRoute(text string) {
+	has := m.turnRouteIdx >= 0 && m.turnRouteIdx < len(m.conversation) && m.conversation[m.turnRouteIdx].Kind == chatRoute
+	if text == "" {
+		if has {
+			m.conversation = append(m.conversation[:m.turnRouteIdx], m.conversation[m.turnRouteIdx+1:]...)
+			m.turnRouteIdx = -1
+		}
+		return
+	}
+	if has {
+		m.conversation[m.turnRouteIdx].Text = text
+		return
+	}
+	at := len(m.conversation)
+	if at > 0 && m.conversation[at-1].Kind == chatResult {
+		at--
+	}
+	m.conversation = append(m.conversation, chatLine{})
+	copy(m.conversation[at+1:], m.conversation[at:])
+	m.conversation[at] = chatLine{Kind: chatRoute, Text: text}
+	m.turnRouteIdx = at
+}
+
+// workingLine is the dim marker shown while a turn is running, with the
+// provider as soon as the stream names it.
+func (m *Model) workingLine() string {
+	model := m.lastModel
+	if model == "" {
+		model = m.previewModel
+	}
+	if model == "" {
+		model = m.cfg.Models.Default
+	}
+	line := m.spinner() + " working… " + model
+	if m.liveProvider != "" {
+		line += " via " + m.liveProvider
+	}
+	return line
+}
+
+// finalRouteLine is the one dim line between the prompt and the answer:
+// model, provider, strategy and how long the reply took.
+func (m *Model) finalRouteLine(d event.ModelRespondedData) string {
+	line := "✻ " + d.Model
+	if d.Provider != "" {
+		line += " via " + d.Provider
+	}
+	if d.Strategy != "" {
+		line += " · " + d.Strategy
+	}
+	if t := formatElapsed(m.turnDuration(d.Latency)); t != "" {
+		line += " · " + t
+	}
+	return line
+}
+
+// turnDuration is the reply time: what the gateway measured, or the turn's
+// own clock when it reported none.
+func (m *Model) turnDuration(latency time.Duration) time.Duration {
+	if latency > 0 {
+		return latency
+	}
+	if !m.turnStart.IsZero() {
+		return time.Since(m.turnStart)
+	}
+	return 0
+}
+
+func formatElapsed(d time.Duration) string {
+	if d <= 0 {
+		return ""
+	}
+	if d < time.Minute {
+		return fmt.Sprintf("%.1fs", d.Seconds())
+	}
+	if d < time.Hour {
+		return fmt.Sprintf("%dm%02ds", int(d.Minutes()), int(d.Seconds())%60)
+	}
+	return fmt.Sprintf("%dh%02dm", int(d.Hours()), int(d.Minutes())%60)
+}
+
+// stopWorking ends the working marker. A final route line stays: it is set
+// only after liveWorking is cleared.
+func (m *Model) stopWorking() {
+	if m.liveWorking {
+		m.liveWorking = false
+		m.setTurnRoute("")
+	}
+}
+
+// replyLine is one reply as verbose mode shows it: the model, the route the
+// gateway named, the token counts in readable form and a cost only when one
+// was measured. A "$0.0000" for an unpriced reply reads as "this call was
+// free".
 func replyLine(d event.ModelRespondedData) string {
 	line := "model reply " + d.Model
 	if d.Provider != "" {
@@ -1120,11 +1287,24 @@ func replyLine(d event.ModelRespondedData) string {
 	if d.Attempts > 1 {
 		line += fmt.Sprintf(" · fallback ×%d", d.Attempts)
 	}
-	line += fmt.Sprintf(" (%d+%d tok", d.TokensIn, d.TokensOut)
+	line += " · " + formatTokens(d.TokensIn) + " in · " + formatTokens(d.TokensOut) + " out"
 	if d.CostUSD > 0 {
-		line += fmt.Sprintf(", $%.4f", d.CostUSD)
+		line += fmt.Sprintf(" · $%.4f", d.CostUSD)
 	}
-	return line + ")"
+	return line
+}
+
+// formatTokens prints a token count the way a person reads it: 1600 is
+// "1.6k", 79 is "79".
+func formatTokens(n int64) string {
+	switch {
+	case n >= 1_000_000:
+		return strings.TrimSuffix(fmt.Sprintf("%.1fM", float64(n)/1_000_000), ".0")
+	case n >= 1_000:
+		return strings.TrimSuffix(fmt.Sprintf("%.1fk", float64(n)/1_000), ".0")
+	default:
+		return fmt.Sprintf("%d", n)
+	}
 }
 
 func (m *Model) chat(k chatKind, text string) {
@@ -1133,7 +1313,11 @@ func (m *Model) chat(k chatKind, text string) {
 	}
 	m.conversation = append(m.conversation, chatLine{Kind: k, Text: text, Time: time.Now().Format("15:04:05")})
 	if len(m.conversation) > 400 {
-		m.conversation = m.conversation[len(m.conversation)-400:]
+		cut := len(m.conversation) - 400
+		m.conversation = m.conversation[cut:]
+		if m.turnRouteIdx >= 0 {
+			m.turnRouteIdx -= cut
+		}
 	}
 }
 

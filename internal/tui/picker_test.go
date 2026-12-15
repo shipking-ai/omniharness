@@ -253,17 +253,21 @@ func TestPickerComboDescriptionStopsAtThreeModels(t *testing.T) {
 }
 
 // The footer shows the gateway's headroom line when it reported one, and
-// nothing when it did not: an absent line says "not reported".
+// nothing when it did not: an absent line says "not reported". It shows the
+// clean words: chat 0/200 · credits unlimited.
 func TestFooterShowsTheQuotaLine(t *testing.T) {
 	m, _ := newTestModel(t)
 	m.width, m.height = 120, 30
-	if strings.Contains(m.renderFooter(), "quota") {
+	if strings.Contains(m.renderFooter(), "chat 0/200") || strings.Contains(m.renderFooter(), "credits") {
 		t.Fatalf("the footer invented a quota:\n%s", m.renderFooter())
 	}
 
 	m2, _ := update(t, m, usageMsg{Line: "quota chat 0/200 · ai_credits unlimited"})
 	footer := m2.renderFooter()
-	if !strings.Contains(footer, "quota chat 0/200") || !strings.Contains(footer, "ai_credits unlimited") {
-		t.Fatalf("the footer does not show the quota line:\n%s", footer)
+	if !strings.Contains(footer, "chat 0/200") || !strings.Contains(footer, "credits unlimited") {
+		t.Fatalf("the footer does not show the quota line in readable words:\n%s", footer)
+	}
+	if strings.Contains(footer, "ai_credits") || strings.Contains(footer, "quota chat") {
+		t.Fatalf("the footer still uses the gateway's raw quota words:\n%s", footer)
 	}
 }

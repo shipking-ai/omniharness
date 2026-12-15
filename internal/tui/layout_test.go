@@ -182,7 +182,7 @@ func TestStatusBarIsOneLineOnTheLastRow(t *testing.T) {
 		wantFullQuota bool
 	}{
 		{60, 24, false},
-		{80, 24, false},
+		{80, 24, true},
 		{100, 24, true},
 		{140, 40, true},
 	} {
@@ -199,13 +199,16 @@ func TestStatusBarIsOneLineOnTheLastRow(t *testing.T) {
 		if !strings.Contains(status, " · ") {
 			t.Errorf("width %d: status items are not joined with a middle dot: %q", tc.width, status)
 		}
-		if strings.Contains(status, "quota") != true && tc.width >= 80 {
-			t.Errorf("width %d: status bar dropped the quota headroom: %q", tc.width, status)
+		if strings.Contains(status, "ai_credits") || strings.Contains(status, "quota ") || strings.Contains(status, "0/0") {
+			t.Errorf("width %d: status bar uses the raw quota words: %q", tc.width, status)
 		}
-		if tc.wantFullQuota && !strings.Contains(status, "ai_credits unlimited") {
-			t.Errorf("width %d: status bar truncated a quota that fits: %q", tc.width, status)
-		}
-		if !tc.wantFullQuota && strings.Contains(status, "quota") && !strings.Contains(status, "…") {
+		if tc.wantFullQuota {
+			for _, want := range []string{"chat 0/200", "credits unlimited"} {
+				if !strings.Contains(status, want) {
+					t.Errorf("width %d: status bar truncated a quota that fits (%q): %q", tc.width, want, status)
+				}
+			}
+		} else if !strings.Contains(status, "chat 0/") || !strings.Contains(status, "…") {
 			t.Errorf("width %d: quota was shortened without an ellipsis: %q", tc.width, status)
 		}
 	}

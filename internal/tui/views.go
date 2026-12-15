@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
@@ -64,7 +65,7 @@ func (m *Model) View() string {
 // home reports whether the home screen is showing: no task has been run yet
 // in this view, so the welcome block takes the place of the transcript.
 func (m *Model) home() bool {
-	return len(m.conversation) == 0 && m.streamFull == "" && m.previewText == "" && !m.running
+	return len(m.conversation) == 0 && m.previewText == "" && !m.running
 }
 
 // renderBase composes the body, the prompt box, the hint and the status bar.
@@ -320,7 +321,9 @@ func cutPlain(s string, max int) (string, string) {
 }
 
 // chatLines renders the transcript without timestamps: those belong to a log
-// view, not to the conversation or the prompt.
+// view, not to the conversation or the prompt. The answer is plain text lined
+// up with the prompt's caret; the route line above it is the only dim line,
+// and diagnostic lines appear only in verbose mode.
 func (m *Model) chatLines() []string {
 	margin := screenMargin
 	inner := m.width - margin
@@ -328,17 +331,6 @@ func (m *Model) chatLines() []string {
 		inner = 8
 	}
 	var out []string
-	indent := func(label string, style lipgloss.Style, text string) {
-		labelW := lipgloss.Width(label)
-		labelFull := label + "  "
-		for i, l := range wrapPlain(text, inner-labelW-2) {
-			if i == 0 {
-				out = append(out, spaces(margin)+style.Render(labelFull)+l)
-			} else {
-				out = append(out, spaces(margin+labelW+2)+l)
-			}
-		}
-	}
 	for _, c := range m.conversation {
 		switch c.Kind {
 		case chatUser:
@@ -349,10 +341,24 @@ func (m *Model) chatLines() []string {
 					out = append(out, spaces(margin+2)+l)
 				}
 			}
+		case chatRoute:
+			for _, l := range wrapPlain(c.Text, inner) {
+				out = append(out, spaces(margin)+m.styles.muted.Render(l))
+			}
 		case chatResult:
-			indent("result", m.styles.ok, c.Text)
+			// The answer is plain text, lined up with the prompt's caret.
+			for _, l := range wrapPlain(c.Text, inner-2) {
+				out = append(out, spaces(margin+2)+l)
+			}
 		case chatError:
-			indent("error", m.styles.err, c.Text)
+			const label = "error"
+			for i, l := range wrapPlain(c.Text, inner-len(label)-2) {
+				if i == 0 {
+					out = append(out, spaces(margin)+m.styles.err.Render(label+"  ")+l)
+				} else {
+					out = append(out, spaces(margin+len(label)+2)+l)
+				}
+			}
 		default:
 			for _, l := range wrapPlain(c.Text, inner) {
 				out = append(out, spaces(margin)+m.styles.muted.Render(l))
@@ -360,38 +366,16 @@ func (m *Model) chatLines() []string {
 		}
 	}
 
-	// Streaming result.
-	if m.streamFull != "" && m.streamIdx < len(m.streamFull) {
-		indent("working", m.styles.accent, m.stream+" "+m.spinner())
-	} else if m.streamFull != "" && m.stream != "" {
-		indent("result", m.styles.ok, m.streamFull)
-	}
-
-	// A reply being written. The line grows as the model talks, so a long
-	// call reads as progress instead of a freeze.
+	// A reply being written. The text arrives plain and lined up with the
+	// answer; the working marker above it names the model and provider.
 	if m.previewText != "" {
 		preview := []rune(m.previewText)
 		if len(preview) > 300 {
 			preview = preview[len(preview)-300:]
 		}
-		for _, l := range wrapPlain(m.previewModel+": "+string(preview)+"▌", inner) {
-			out = append(out, spaces(margin)+l)
+		for _, l := range wrapPlain(string(preview)+"▌", inner-2) {
+			out = append(out, spaces(margin+2)+l)
 		}
-	}
-
-	// Live activity.
-	if m.running {
-		var action string
-		if len(m.agents) > 0 {
-			a := m.agents[len(m.agents)-1]
-			action = fmt.Sprintf("agent %s · %s", a.ID, a.State)
-			if a.Action != "" {
-				action += " · " + a.Action
-			}
-		} else {
-			action = "working"
-		}
-		out = append(out, spaces(margin)+m.styles.muted.Render(clipLine(m.spinner()+" "+action, inner)))
 	}
 	return out
 }
@@ -589,8 +573,8 @@ func (m *Model) renderStatusBar() string {
 	if m.metrics.CostUSD > 0 {
 		items = append(items, statusItem{text: fmt.Sprintf("$%.3f", m.metrics.CostUSD), priority: 10})
 	}
-	if m.quotaLine != "" {
-		items = append(items, statusItem{text: m.quotaLine, priority: 30})
+	if q := statusQuota(m.quotaLine); q != "" {
+		items = append(items, statusItem{text: q, priority: 30})
 	}
 	if m.cfg.OmniRoute.APIKey != "" {
 		items = append(items, statusItem{text: "key_" + last4(m.cfg.OmniRoute.APIKey), priority: 90})
@@ -602,6 +586,63 @@ func (m *Model) renderStatusBar() string {
 		maxW = 1
 	}
 	return " " + m.styles.muted.Render(fitStatus(items, maxW))
+}
+
+// statusQuota turns the gateway's headroom line into words the status bar can
+// show: "quota chat 0/200 · ai_credits unlimited" becomes
+// "chat 0/200 · credits unlimited". A quota with no real numbers ("0/0", or a
+// value the gateway did not report) has no value and is left out.
+func statusQuota(line string) string {
+	if strings.TrimSpace(line) == "" {
+		return ""
+	}
+	parts := make([]string, 0, 3)
+	for _, raw := range strings.Split(line, " · ") {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			continue
+		}
+		if strings.HasPrefix(p, "quota ") {
+			fields := strings.Fields(p)
+			if len(fields) < 3 {
+				continue
+			}
+			ratio := fields[len(fields)-1]
+			if quotaRatioHasNoValue(ratio) {
+				continue
+			}
+			p = strings.Join(fields[1:len(fields)-1], " ") + " " + ratio
+		} else if strings.HasPrefix(p, "ai_credits ") {
+			p = "credits " + strings.TrimPrefix(p, "ai_credits ")
+		} else if p == "ai_credits" {
+			p = "credits"
+		}
+		fields := strings.Fields(p)
+		if len(fields) >= 2 && quotaRatioHasNoValue(fields[len(fields)-1]) {
+			continue
+		}
+		parts = append(parts, p)
+	}
+	return strings.Join(parts, " · ")
+}
+
+// quotaRatioHasNoValue reports a used/total pair that carries no information:
+// zero over zero, or a value the gateway did not report ("?").
+func quotaRatioHasNoValue(ratio string) bool {
+	bits := strings.SplitN(ratio, "/", 2)
+	if len(bits) != 2 {
+		return false
+	}
+	a, b := strings.TrimSpace(bits[0]), strings.TrimSpace(bits[1])
+	if a == "?" || b == "?" || a == "" || b == "" {
+		return true
+	}
+	af, errA := strconv.ParseFloat(a, 64)
+	bf, errB := strconv.ParseFloat(b, 64)
+	if errA != nil || errB != nil {
+		return false
+	}
+	return af == 0 && bf == 0
 }
 
 // renderFooter is the bottom chrome: the prompt box, its hint line and the
