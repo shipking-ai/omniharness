@@ -10,7 +10,7 @@ previous session's memory.
 | **Head** | see `git log -1`; this file is committed with every change |
 | **Unmerged commits** | 0 |
 | **Open PR** | none |
-| **Published** | prior 2.0 line head: `omniharness-cli@2.0.6` (npm, verified from registry) and GitHub release `v2.0.6` (all six Go binaries + `SHA256SUMS`). Merging this follow-up changes shipped Go code, so `publish.yml` cuts the next patch automatically (docs-only changes do not). |
+| **Published** | this follow-up's merge published GitHub release `v2.0.7` (all six Go binaries + `SHA256SUMS`) and `omniharness-cli@2.0.7` from [Publish run 49624765294](https://github.com/shipking-ai/omniharness/actions/runs/49624765294) (job succeeded; npm registry propagation can lag a few minutes). Previous release was `v2.0.6` / npm `2.0.6`. |
 | **Installed binary** | `C:\Users\wegot\bin\omniharness.exe` rebuilt from final `main` and reinstalled after merge (`go build -o /c/Users/wegot/bin/omniharness.exe ./cmd/omniharness`); reports `omniharness 2.0.0 (dev)` (version `2.0.0` source line; `dev` is the untagged local build label). |
 | **Gate** | green: `gofmt`, `go vet`, `go test ./...`, `scripts/check-versions.sh`, `npm run typecheck`, `npm test`; required CI checks `go`, `npm`, `platforms (macos-latest)`, `platforms (windows-latest)` must pass before merge (no bypass). |
 | **Tests** | 842 top-level Go test functions across 35 packages (32 with tests) · 488 npm tests |
