@@ -1,9 +1,12 @@
 // Package version holds build metadata.
 package version
 
-// Version is the semantic version. Overridden at build time via
+// Version is the semantic version, and the one source of it: npm/package.json,
+// npm/package-lock.json and anything in the docs that quotes a version are
+// written from this line or checked against it (scripts/check-versions.sh).
+// A git tag only marks the release. Overridden at build time via
 // -ldflags "-X omniharness/internal/version.Version=...".
-var Version = "0.1.0"
+var Version = "2.0.0"
 
 // Commit is the git commit, when built from a checkout.
 var Commit = "dev"

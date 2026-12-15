@@ -126,6 +126,12 @@ func New(cfg config.Config, opts Options) (*Runtime, error) {
 	// Applies before any tool can spawn a subprocess.
 	envguard.Configure(cfg.Policy.SecretEnv)
 
+	// A tool name the model API refuses is rewritten, not fatal: one line says
+	// what changed, and the run goes on.
+	tools.OnNameRewritten = func(from, to string) {
+		fmt.Fprintf(os.Stderr, "note: tool %q is offered to the model as %q (the model API allows letters, digits, _ and -)\n", from, to)
+	}
+
 	projectMemory := memory.Project(store)
 
 	var commandIssues []string

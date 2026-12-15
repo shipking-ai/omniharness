@@ -20,6 +20,8 @@ import (
 	"omniharness/internal/event"
 	"omniharness/internal/id"
 	"omniharness/internal/task"
+
+	"omniharness/internal/fault"
 )
 
 const schema = `
@@ -225,7 +227,8 @@ type Store struct {
 // Open opens (creating if needed) the store at dir/omniharness.db.
 func Open(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, fmt.Errorf("create persistence dir: %w", err)
+		return nil, fault.Wrap(err, fmt.Sprintf("the data directory %s cannot be created", dir),
+			"check the folder is writable, then run `omniharness doctor`")
 	}
 	dsn := "file:" + url.PathEscape(filepath.Join(dir, "omniharness.db")) +
 		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
@@ -236,7 +239,8 @@ func Open(dir string) (*Store, error) {
 	db.SetMaxOpenConns(4)
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("migrate sqlite: %w", err)
+		return nil, fault.Wrap(err, fmt.Sprintf("the session database in %s cannot be prepared", dir),
+			"check the folder is writable, then run `omniharness doctor`")
 	}
 	return &Store{db: db}, nil
 }

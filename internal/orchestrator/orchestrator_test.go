@@ -971,11 +971,12 @@ func userPrompt(t *testing.T, req *gateway.ChatRequest) string {
 // step, which has no dependency to carry.
 func TestSequentialStepsSeeTheirDirectDependencysOutput(t *testing.T) {
 	dir := t.TempDir()
-	fake := testutil.NewFakeOmniRoute(t,
-		testutil.FakeStep{Content: "PARSER_DESIGN: recursive descent over tokens from lexer.go"},
-		testutil.FakeStep{Content: "EVALUATOR_DESIGN: tree-walking interpreter over the parser's AST"},
-		testutil.FakeStep{Content: "REPL_DESIGN: read a line, evaluate it, print the result"},
-	)
+	// Two entries per step: the fake answers a step's first call by acting, so
+	// the design text is what comes back on that step's second call.
+	parser := testutil.FakeStep{Content: "PARSER_DESIGN: recursive descent over tokens from lexer.go"}
+	eval := testutil.FakeStep{Content: "EVALUATOR_DESIGN: tree-walking interpreter over the parser's AST"}
+	repl := testutil.FakeStep{Content: "REPL_DESIGN: read a line, evaluate it, print the result"}
+	fake := testutil.NewFakeOmniRoute(t, parser, parser, eval, eval, repl, repl)
 	o, _, _ := newOrchestrator(t, fake, dir)
 	spec := task.Spec{Prompt: "First write the parser, then the evaluator, then the repl.", CWD: dir}
 	tsk, err := runTask(t, o, "s1", spec)
@@ -987,17 +988,28 @@ func TestSequentialStepsSeeTheirDirectDependencysOutput(t *testing.T) {
 	}
 
 	reqs := fake.RequestsSnapshot()
-	if len(reqs) != 3 {
-		t.Fatalf("chat requests = %d, want 3 (one per sequential step)", len(reqs))
+	if len(reqs) != 6 {
+		t.Fatalf("chat requests = %d, want 6 (a tool call and an answer per sequential step)", len(reqs))
 	}
-
-	if strings.Contains(userPrompt(t, &reqs[0]), "[Output from step") {
+	// Each step is a pair: the call that acts, then the call that answers with
+	// the dependency context in front of it. Read the whole pair, because the
+	// context travels in the composed messages, not only the first user one.
+	pair := func(from int) string {
+		s := ""
+		for i := from; i < from+2 && i < len(reqs); i++ {
+			for _, m := range reqs[i].Messages {
+				s += m.Content + "\n"
+			}
+		}
+		return s
+	}
+	if strings.Contains(pair(0), "[Output from step") {
 		t.Error("the first step has no dependency and must carry no dependency context")
 	}
-	if !strings.Contains(userPrompt(t, &reqs[1]), "PARSER_DESIGN") {
+	if !strings.Contains(pair(2), "PARSER_DESIGN") {
 		t.Error("the second step's prompt did not carry the first step's output")
 	}
-	third := userPrompt(t, &reqs[2])
+	third := pair(4)
 	if !strings.Contains(third, "EVALUATOR_DESIGN") {
 		t.Error("the third step's prompt did not carry the second step's (its direct dependency's) output")
 	}
@@ -1106,8 +1118,8 @@ func TestReplanRequestRestructuresAndCompletes(t *testing.T) {
 	if tsk.Repairs < 1 {
 		t.Fatalf("repairs = %d, want at least 1 — the replan counts as a repair cycle", tsk.Repairs)
 	}
-	if fake.RequestCount() != 5 {
-		t.Fatalf("chat requests = %d, want 5 (2 for the direct step, 3 for the restructured sequential plan)", fake.RequestCount())
+	if fake.RequestCount() != 8 {
+		t.Fatalf("chat requests = %d, want 8 (act + answer for the direct step, then for each of the three restructured steps)", fake.RequestCount())
 	}
 
 	var sawReplanReason bool

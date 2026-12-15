@@ -31,10 +31,12 @@ func newRunCmd() *cobra.Command {
 		maxCost      float64
 		maxDuration  time.Duration
 		maxToolCalls int
+		quiet        bool
+		model        string
 	)
 	cmd := &cobra.Command{
 		Use:   "run [prompt]",
-		Short: "Analyze and execute a task",
+		Short: "Do one task from the command line and print the result",
 		Long: `Analyzes a task, selects a strategy, orchestrates agents and routes model
 execution through OmniRoute. The prompt may be given as an argument, with
 --prompt, or read from a file with --file.`,
@@ -48,15 +50,36 @@ execution through OmniRoute. The prompt may be given as an argument, with
 			if err != nil {
 				return err
 			}
-			rt, err := newRuntime(cmd.Context())
+			cfg, err := loadConfig()
+			if err != nil {
+				return err
+			}
+			// --model is for one run only: it changes what this run asks the
+			// gateway for and never the file, so the saved combo survives.
+			cfg, err = applyModelOverride(cmd.Context(), cfg, model)
+			if err != nil {
+				return err
+			}
+			rt, err := runtime.New(cfg, runtime.Options{})
 			if err != nil {
 				return err
 			}
 			defer rt.Close()
 			installApprover(rt, rootOpts.Yes)
-			cfg, _ := loadConfig()
+			// Progress starts before the gateway check: that probe can take
+			// tens of seconds on a cold OmniRoute, and it is the first thing a
+			// run does. Everything here goes to stderr, so stdout keeps the
+			// result to itself.
+			prog := newProgress(os.Stderr, !headless && isTerminal(os.Stderr), quiet)
+			prog.Note("checking " + cfg.OmniRoute.Endpoint)
+			if model != "" {
+				prog.Note("model " + cfg.Models.Default + " for this run only")
+			}
 			if err := ensureAuth(cmd.Context(), rt, cfg, authPrompter{interactive: isTerminal(os.Stdin), stdin: os.Stdin}); err != nil {
 				return err
+			}
+			if len(cfg.MCP.Servers) > 0 {
+				prog.Note(fmt.Sprintf("starting %d MCP server(s)", len(cfg.MCP.Servers)))
 			}
 			loadMCPServersFromConfig(cmd.Context(), rt, cfg)
 
@@ -64,12 +87,13 @@ execution through OmniRoute. The prompt may be given as an argument, with
 				title := truncate(p, 60)
 				ss, err := rt.NewSession(cwd, title)
 				if err != nil {
-					return fmt.Errorf("create session: %w", err)
+					return fmt.Errorf("create session: %w — check the data directory with `omniharness doctor`", err)
 				}
 				sessionID = ss.ID
 			}
 
-			stop := streamEvents(rt, sessionID, headless)
+			sum := newRunSummary()
+			stop := streamProgress(rt, sessionID, prog, sum)
 			defer stop()
 
 			runCtx, cancel := context.WithCancel(cmd.Context())
@@ -90,12 +114,14 @@ execution through OmniRoute. The prompt may be given as an argument, with
 				if runCtx.Err() == context.Canceled {
 					return fmt.Errorf("task cancelled")
 				}
-				return fmt.Errorf("task failed: %w", err)
+				return gatewayFault(err, cfg.Models.Default, cfg.OmniRoute.Endpoint)
 			}
 			if jsonOut {
 				return printTaskJSON(tsk)
 			}
 			printTaskResult(tsk)
+			sum.quota = quotaNote(cmd.Context(), rt)
+			sum.print(os.Stdout, sessionID)
 			return nil
 		},
 	}
@@ -109,6 +135,8 @@ execution through OmniRoute. The prompt may be given as an argument, with
 	cmd.Flags().Float64Var(&maxCost, "max-cost", 0, "estimated cost budget (USD)")
 	cmd.Flags().DurationVar(&maxDuration, "max-duration", 0, "wall-clock budget")
 	cmd.Flags().IntVar(&maxToolCalls, "max-tool-calls", 0, "tool-call budget")
+	cmd.Flags().BoolVar(&quiet, "quiet", false, "do not print progress; the result still prints")
+	cmd.Flags().StringVar(&model, "model", "", "route this run through <id> for this run only (not saved)")
 	return cmd
 }
 
@@ -149,11 +177,10 @@ func installInterrupt(cancel context.CancelFunc) {
 	}()
 }
 
-// streamEvents prints a compact live view of runtime events when headless.
-func streamEvents(rt *runtime.Runtime, sessionID string, headless bool) func() {
-	if !headless {
-		return func() {}
-	}
+// streamProgress forwards one session's events to the progress printer. It
+// runs for every invocation, not only --headless: silence while a task runs is
+// the difference between a slow run and a hung one.
+func streamProgress(rt *runtime.Runtime, sessionID string, prog *progress, sum *runSummary) func() {
 	ch, cancel := rt.Bus.Subscribe(512)
 	done := make(chan struct{})
 	go func() {
@@ -162,14 +189,18 @@ func streamEvents(rt *runtime.Runtime, sessionID string, headless bool) func() {
 			if e.SessionID != sessionID {
 				continue
 			}
-			if line := formatEvent(e); line != "" {
-				fmt.Fprintln(os.Stderr, line)
+			prog.Observe(e)
+			// One stream, two readers: the progress line shows what is happening,
+			// the summary keeps the parts that outlive the run.
+			if sum != nil {
+				sum.observe(e)
 			}
 		}
 	}()
 	return func() {
 		cancel()
 		<-done
+		prog.Close()
 	}
 }
 
@@ -207,7 +238,25 @@ func formatEvent(e event.Event) string {
 	case event.ModelResponded:
 		var d event.ModelRespondedData
 		_ = json.Unmarshal(e.Data, &d)
-		return fmt.Sprintf("model reply   %s (in=%d out=%d $%.4f %s)", d.Model, d.TokensIn, d.TokensOut, d.CostUSD, formatDuration(d.Latency))
+		// Cost appears only when the gateway priced the call. Printing
+		// $0.0000 for a reply nobody priced reads as "this run was free".
+		cost := ""
+		if d.CostUSD > 0 {
+			cost = fmt.Sprintf("$%.4f ", d.CostUSD)
+		}
+		// The requested id can be a combo; the provider and the strategy are
+		// the route that actually answered, and only the gateway knows them.
+		route := ""
+		if d.Provider != "" {
+			route = " via " + d.Provider
+		}
+		if d.Strategy != "" {
+			route += " · " + d.Strategy
+		}
+		if d.Attempts > 1 {
+			route += fmt.Sprintf(" · fallback ×%d", d.Attempts)
+		}
+		return fmt.Sprintf("model reply   %s%s (in=%d out=%d %s%s)", d.Model, route, d.TokensIn, d.TokensOut, cost, formatDuration(d.Latency))
 	case event.ModelFailed:
 		var d event.ModelFailedData
 		_ = json.Unmarshal(e.Data, &d)
@@ -278,7 +327,9 @@ func shortID(id string) string {
 func printTaskResult(tsk *task.Task) {
 	fmt.Println()
 	fmt.Println("── task result ───────────────────────────────")
-	fmt.Printf("session:  %s\n", tsk.SessionID)
+	// The session id appears once, in the summary's resume line, which is also
+	// the line someone can act on. Printing it here too said the same thing
+	// twice and gave the reader two places to copy it from.
 	fmt.Printf("task:     %s\n", tsk.ID)
 	fmt.Printf("status:   %s\n", tsk.Status)
 	fmt.Printf("strategy: %s\n", tsk.Strategy)

@@ -749,6 +749,10 @@ underneath, which was never really about browsers:
   the server down under a window that had only just opened — so a fast, clean
   exit is now treated as a hand-off, and the server keeps serving until it is
   interrupted.
+- **One command writes, and it asks.** `doctor` only reads; `doctor --fix`
+  prints the plan, asks, and writes the config, the data directory and a
+  workable combo only after a yes. Nothing in the harness changes a machine's
+  files on a command the caller read as a report.
 - **The engine gained nothing web-shaped.** Both front-ends are clients of the
   same HTTP API, which existed for scripts and CI first. `internal/` has no
   idea a browser exists. See section 11 for how the two surfaces differ and

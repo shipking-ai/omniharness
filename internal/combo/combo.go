@@ -50,6 +50,7 @@ var descriptions = map[string]string{
 	"auto/mimo":             "MIMO class",
 	"auto/minimax":          "MiniMax class",
 	"auto/zai":              "ZAI class",
+	"auto/subscription":     "models your own subscription already pays for",
 }
 
 // fallback is the offline picker list (used when the catalog is unreachable).
@@ -59,6 +60,13 @@ var fallback = []string{
 	"auto/best-free", "auto/cheap", "auto/fast", "auto/smart",
 	"auto/coding", "auto/reasoning", "auto/vision", "auto/chat",
 	"auto/pro-coding", "auto/pro-reasoning", "auto/pro-fast", "auto/pro-chat",
+	"auto/subscription",
+}
+
+// Label is the plain name a picker shows: "auto/best-coding" reads
+// "best coding". The auto/ prefix and the hyphens never reach the user.
+func Label(id string) string {
+	return strings.ReplaceAll(strings.TrimPrefix(id, "auto/"), "-", " ")
 }
 
 // IsAuto reports whether id is an OmniRoute routing combo.
@@ -78,6 +86,40 @@ func Describe(id string) string {
 		return "OmniRoute routing combo"
 	}
 	return "specific provider/model"
+}
+
+// Presets returns the built-in routing presets, best-* first. They need no
+// gateway: these ids are OmniRoute's own routing combos, so a pick still works
+// when the server is down.
+func Presets() []Option {
+	ids := append([]string(nil), fallback...)
+	sortAuto(ids)
+	out := make([]Option, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, Option{ID: id, Description: Describe(id), Kind: "auto"})
+	}
+	return out
+}
+
+// Models returns the specific provider/model ids in a catalog, sorted and
+// without duplicates. auto/* ids are the presets' job, so they are dropped
+// here rather than listed twice.
+func Models(catalog []string) []Option {
+	seen := map[string]bool{}
+	ids := make([]string, 0, len(catalog))
+	for _, id := range catalog {
+		if IsAuto(id) || seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	out := make([]Option, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, Option{ID: id, Description: Describe(id), Kind: "model"})
+	}
+	return out
 }
 
 // List builds the ordered combo options for a catalog. auto/* combos come
