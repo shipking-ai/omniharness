@@ -3,8 +3,11 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -250,6 +253,210 @@ func TestSplitModel(t *testing.T) {
 	p, m := SplitModel("cursor/claude-x")
 	if p != "cursor" || m != "claude-x" {
 		t.Fatalf("%q %q", p, m)
+	}
+}
+
+// OmniRoute reports who answered and what it charged in response headers. The
+// client dropped all of them, so a run could not name its provider and the CLI
+// substituted a price-table estimate for the real charge.
+func TestChatKeepsOmniRouteTelemetry(t *testing.T) {
+	_, c := fakeOmniRoute(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-OmniRoute-Decision", "strategy=auto; provider=in-ai; latency_ms=812")
+		w.Header().Set("X-OmniRoute-Model", "gpt-6.1-sol-thinking")
+		w.Header().Set("X-OmniRoute-Provider", "in-ai")
+		w.Header().Set("X-OmniRoute-Response-Cost", "0.00042")
+		w.Header().Set("X-OmniRoute-Fallback-Attempts", "1")
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{
+				"index":         0,
+				"message":       map[string]any{"role": "assistant", "content": "ok"},
+				"finish_reason": "stop",
+			}},
+			"usage": map[string]any{"prompt_tokens": 1982, "completion_tokens": 0, "total_tokens": 1982},
+		})
+	})
+	resp, err := c.Chat(context.Background(), ChatRequest{
+		Model:    "auto/best-coding",
+		Messages: []Message{{Role: "user", Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Provider != "in-ai" {
+		t.Errorf("provider = %q, want the one the gateway named", resp.Provider)
+	}
+	if resp.Model != "gpt-6.1-sol-thinking" {
+		t.Errorf("answered model = %q, want the one in X-OmniRoute-Model", resp.Model)
+	}
+	if resp.Strategy != "auto" {
+		t.Errorf("strategy = %q", resp.Strategy)
+	}
+	if !resp.CostKnown {
+		t.Error("the response cost header was not read")
+	}
+	if math.Abs(resp.CostUSD-0.00042) > 1e-9 {
+		t.Errorf("cost = %v, want the gateway's 0.00042", resp.CostUSD)
+	}
+	if resp.Attempts != 1 {
+		t.Errorf("attempts = %d", resp.Attempts)
+	}
+}
+
+func TestParseDecisionHeader(t *testing.T) {
+	strategy, provider, latency := parseDecisionHeader("strategy=auto; provider=in-ai; latency_ms=2745")
+	if strategy != "auto" || provider != "in-ai" || latency != 2745 {
+		t.Fatalf("parsed %q %q %d", strategy, provider, latency)
+	}
+	// Absent or malformed fields are absent, not zero-valued claims.
+	strategy, provider, latency = parseDecisionHeader("")
+	if strategy != "" || provider != "" || latency != 0 {
+		t.Fatalf("empty header parsed as %q %q %d", strategy, provider, latency)
+	}
+	strategy, provider, _ = parseDecisionHeader("provider = openai ; latency_ms = oops")
+	if strategy != "" || provider != "openai" {
+		t.Fatalf("parsed %q %q", strategy, provider)
+	}
+}
+
+// A streamed reply arrives in pieces. The client must hand each piece to the
+// caller as it lands — a client that concatenates and returns one blob makes
+// the live line jump from "asking" to the whole answer with nothing between.
+func TestChatStreamHandsTextOutInPieces(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req ChatRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		if !req.Stream {
+			t.Error("the request did not ask for a stream")
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("X-OmniRoute-Decision", "strategy=auto; provider=nw; latency_ms=1200")
+		w.Header().Set("X-OmniRoute-Model", "gemini-3.1-pro")
+		w.Header().Set("X-OmniRoute-Response-Cost", "0.0000042")
+		w.WriteHeader(http.StatusOK)
+		flusher := w.(http.Flusher)
+		for _, piece := range []string{"hel", "lo ", "world"} {
+			fmt.Fprintf(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":%q}}]}\n\n", piece)
+			flusher.Flush()
+		}
+		fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":3,\"total_tokens\":10}}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+		flusher.Flush()
+	}))
+	defer srv.Close()
+
+	var pieces []string
+	resp, err := New(srv.URL, 10*time.Second, "").ChatStream(context.Background(), ChatRequest{
+		Model:    "auto/cheap",
+		Messages: []Message{{Role: "user", Content: "hi"}},
+	}, func(piece string) { pieces = append(pieces, piece) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pieces) != 3 {
+		t.Fatalf("text arrived in %d pieces, want 3: %q", len(pieces), pieces)
+	}
+	if got := strings.Join(pieces, ""); got != "hello world" {
+		t.Fatalf("streamed text = %q", got)
+	}
+	if got := resp.Choices[0].Message.Content; got != "hello world" {
+		t.Fatalf("assembled reply = %q", got)
+	}
+	if resp.Usage.PromptTokens != 7 || resp.Usage.CompletionTokens != 3 {
+		t.Fatalf("usage from the final chunk = %+v", resp.Usage)
+	}
+	// The route headers arrive on the streamed response too, and the run has to
+	// keep reporting who answered and what it charged.
+	if resp.Provider != "nw" || resp.Model != "gemini-3.1-pro" {
+		t.Fatalf("route = %q / %q", resp.Provider, resp.Model)
+	}
+	if !resp.CostKnown || math.Abs(resp.CostUSD-0.0000042) > 1e-12 {
+		t.Fatalf("cost = %v (known %v)", resp.CostUSD, resp.CostKnown)
+	}
+}
+
+// One tool call is split across chunks: the id and name first, then pieces of
+// its arguments. Joining them by index is the whole job.
+func TestChatStreamAssemblesSplitToolCall(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher := w.(http.Flusher)
+		fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"write_file\",\"arguments\":\"{\\\"path\\\":\"}}]}}]}\n\n")
+		fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"a.txt\\\",\\\"content\\\":\\\"hi\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+		flusher.Flush()
+	}))
+	defer srv.Close()
+
+	resp, err := New(srv.URL, 10*time.Second, "").ChatStream(context.Background(), ChatRequest{
+		Model: "auto/cheap", Messages: []Message{{Role: "user", Content: "go"}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := resp.Choices[0].Message.ToolCalls
+	if len(calls) != 1 {
+		t.Fatalf("tool calls = %d", len(calls))
+	}
+	if calls[0].ID != "call_1" || calls[0].Function.Name != "write_file" {
+		t.Fatalf("call = %+v", calls[0])
+	}
+	if calls[0].Function.Arguments != `{"path":"a.txt","content":"hi"}` {
+		t.Fatalf("arguments = %q", calls[0].Function.Arguments)
+	}
+}
+
+// A gateway that will not stream still has to work: one retry without stream,
+// and the caller sees the same reply shape.
+func TestChatStreamFallsBackWhenRefused(t *testing.T) {
+	var requests int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		var req ChatRequest
+		json.NewDecoder(r.Body).Decode(&req)
+		if req.Stream {
+			http.Error(w, `{"error":{"message":"streaming not supported here"}}`, http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"plain"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}`)
+	}))
+	defer srv.Close()
+
+	resp, err := New(srv.URL, 10*time.Second, "").ChatStream(context.Background(), ChatRequest{
+		Model: "auto/old", Messages: []Message{{Role: "user", Content: "hi"}},
+	}, func(string) {})
+	if err != nil {
+		t.Fatalf("a refused stream must fall back, not fail: %v", err)
+	}
+	if resp.Choices[0].Message.Content != "plain" {
+		t.Fatalf("content = %q", resp.Choices[0].Message.Content)
+	}
+	if requests != 2 {
+		t.Fatalf("requests = %d, want one stream attempt and one fallback", requests)
+	}
+}
+
+// A 200 that turns out to be ordinary JSON (a gateway that ignored stream) is a
+// complete answer, not an error.
+func TestChatStreamAcceptsJSONInsteadOfStream(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"whole"},"finish_reason":"stop"}]}`)
+	}))
+	defer srv.Close()
+
+	resp, err := New(srv.URL, 10*time.Second, "").ChatStream(context.Background(), ChatRequest{
+		Model: "auto/x", Messages: []Message{{Role: "user", Content: "hi"}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Choices[0].Message.Content != "whole" {
+		t.Fatalf("content = %q", resp.Choices[0].Message.Content)
 	}
 }
 

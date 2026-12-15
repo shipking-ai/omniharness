@@ -27,6 +27,8 @@ func newServeCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "serve",
 		Short: "Run a local headless HTTP API",
+		Example: `  omniharness serve
+  omniharness serve --port 20140`,
 		Long: `Starts a loopback-only HTTP API for programmatic task submission and
 monitoring.
 
@@ -81,17 +83,19 @@ func NewAPIHandler(parent context.Context) (http.Handler, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	// Load the config before the approval broker so an edit approval can carry
+	// the workspace root and the file's current content.
+	cfg, _ := loadConfig()
 	// The terminal prompter is useless here: it writes to the server's
 	// stderr and reads the server's stdin, neither of which belongs to the
 	// client that asked. Questions go to the event stream instead, and
 	// answers come back over /v1/approvals.
-	approvals := newApprovalBroker(rt.Bus, defaultApprovalTimeout)
+	approvals := newApprovalBroker(rt.Bus, defaultApprovalTimeout).withWorkspace(cfg.Policy.WorkspaceRoot)
 	if rootOpts.Yes {
 		installApprover(rt, true)
 	} else {
 		rt.SetApprover(approvals)
 	}
-	cfg, _ := loadConfig()
 	loadMCPServersFromConfig(parent, rt, cfg)
 
 	mux := http.NewServeMux()

@@ -19,15 +19,11 @@ func doneTask(summary string) taskDoneMsg {
 	return taskDoneMsg{Task: &task.Task{Status: task.StatusCompleted, Result: &task.Result{Summary: summary}}}
 }
 
-// finishStream runs the typing animation to its end.
+// finishStream is kept for the tests below that came from the streaming
+// animation. This TUI commits an answer to the transcript as soon as it lands,
+// so there is no animation left to drain.
 func finishStream(t *testing.T, m *Model) *Model {
 	t.Helper()
-	for i := 0; i < 10000 && m.streamFull != ""; i++ {
-		m, _ = update(t, m, tickMsg{})
-	}
-	if m.streamFull != "" {
-		t.Fatal("the answer animation never finished")
-	}
 	return m
 }
 
@@ -96,23 +92,22 @@ func TestAnAnswerSurvivesTheNextTask(t *testing.T) {
 		t.Fatalf("the previous answer vanished when the next task started:\n%s", m.View())
 	}
 
-	// And one interrupted mid-animation is kept whole, not lost.
+	// And an answer that lands at the moment a new task starts is kept whole.
 	m, _ = update(t, m, doneTask("second answer, cut short by a new task"))
-	m, _ = update(t, m, tickMsg{})
 	m, _ = update(t, m, taskStartedMsg{})
 	if !strings.Contains(m.View(), "second answer, cut short by a new task") {
 		t.Fatalf("an answer interrupted mid-animation was lost:\n%s", m.View())
 	}
 }
 
-func TestTheAnimationNeverSplitsACharacter(t *testing.T) {
+func TestUnicodeAnswerIsShownIntact(t *testing.T) {
 	m := startedModel(t)
 	m, _ = update(t, m, doneTask("résumé — naïve café ☕ 日本語テキスト"))
-	for m.streamFull != "" {
-		if !utf8.ValidString(m.stream) {
-			t.Fatalf("partial finalAnswer is not valid UTF-8: %q", m.stream)
-		}
-		m, _ = update(t, m, tickMsg{})
+	if !utf8.ValidString(m.View()) {
+		t.Fatalf("the rendered view is not valid UTF-8")
+	}
+	if !strings.Contains(m.View(), "résumé — naïve café ☕ 日本語テキスト") {
+		t.Fatalf("the unicode answer was not shown whole:\n%s", m.View())
 	}
 }
 
@@ -121,10 +116,10 @@ func TestThePromptMarkIsDrawnOnce(t *testing.T) {
 		m, _ := newTestModel(t)
 		m.width, m.height = 100, 30
 		m.inputFocused = focused
-		if strings.Contains(m.View(), "> >") {
-			t.Fatalf("focused=%v: the prompt reads \"> >\":\n%s", focused, m.View())
+		if strings.Contains(m.View(), "❯ ❯") {
+			t.Fatalf("focused=%v: the prompt reads \"❯ ❯\":\n%s", focused, m.View())
 		}
-		if !strings.Contains(m.renderFooter(), "> ") {
+		if !strings.Contains(m.renderFooter(), "❯ ") {
 			t.Fatalf("focused=%v: no prompt mark at all", focused)
 		}
 	}

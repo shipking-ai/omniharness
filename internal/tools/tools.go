@@ -116,6 +116,67 @@ func (r *Registry) Register(t Tool) error {
 	return nil
 }
 
+// SanitizeName is the name the model API accepts: letters, digits, underscore
+// and dash, at most 64 characters. GitHub refuses anything else, and one
+// refused name used to fail the whole run.
+func SanitizeName(name string) string {
+	var b strings.Builder
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_', r == '-':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	out := b.String()
+	if out == "" {
+		return "tool"
+	}
+	if len(out) > 64 {
+		out = out[:64]
+	}
+	return out
+}
+
+// OnNameRewritten is called once per tool whose name had to change for the
+// model API, so the CLI can print one line about it. Nil means silent.
+var OnNameRewritten func(from, to string)
+
+var rewritten sync.Map
+
+// ModelName is the name to offer the model for a tool, and whether it differs
+// from the registry name.
+func ModelName(name string) (string, bool) {
+	safe := SanitizeName(name)
+	if safe == name {
+		return safe, false
+	}
+	if OnNameRewritten != nil {
+		if _, seen := rewritten.LoadOrStore(safe, true); !seen {
+			OnNameRewritten(name, safe)
+		}
+	}
+	return safe, true
+}
+
+// FindByModelName finds the tool a model named. The model sees a sanitised
+// name, so a miss on the exact name is retried against the sanitised form of
+// every registered tool. It returns the tool and its registry name.
+func (r *Registry) FindByModelName(name string) (Tool, string, bool) {
+	if t, ok := r.Get(name); ok {
+		return t, name, true
+	}
+	for _, spec := range r.List() {
+		if SanitizeName(spec.Name) == name {
+			if t, ok := r.Get(spec.Name); ok {
+				return t, spec.Name, true
+			}
+		}
+	}
+	return nil, "", false
+}
+
 // Unregister removes a tool by name, reporting whether it was present. A tool
 // whose provider has gone away must leave the registry: left in place it is
 // still offered to models, and every call to it fails.

@@ -35,6 +35,7 @@ func init() {
 	register(func() Payload { return &AgentCancelledData{} })
 	register(func() Payload { return &AgentTranscriptData{} })
 	register(func() Payload { return &ModelRequestedData{} })
+	register(func() Payload { return &ModelDeltaData{} })
 	register(func() Payload { return &ModelRespondedData{} })
 	register(func() Payload { return &ModelFailedData{} })
 	register(func() Payload { return &ToolRequestedData{} })
@@ -215,6 +216,21 @@ type ModelRequestedData struct {
 
 func (*ModelRequestedData) EventType() Type { return ModelRequested }
 
+// ModelDeltaData accompanies ModelDelta: one piece of a reply as it arrives
+// from a streamed call. Text is the new piece only; Chars is how much of the
+// reply has arrived so far, which is what a live line shows — a stream can
+// send a single character per event.
+type ModelDeltaData struct {
+	Provider string `json:"provider,omitempty"`
+	Model    string `json:"model"`
+	TaskID   string `json:"taskId,omitempty"`
+	AgentID  string `json:"agentId,omitempty"`
+	Text     string `json:"text"`
+	Chars    int64  `json:"chars"`
+}
+
+func (*ModelDeltaData) EventType() Type { return ModelDelta }
+
 // ModelRespondedData accompanies ModelResponded.
 type ModelRespondedData struct {
 	Provider string `json:"provider,omitempty"`
@@ -227,8 +243,14 @@ type ModelRespondedData struct {
 	ResolvedModel string `json:"resolvedModel,omitempty"`
 	TaskID        string `json:"taskId,omitempty"`
 	AgentID       string `json:"agentId,omitempty"`
-	TokensIn      int64  `json:"tokensIn"`
-	TokensOut     int64  `json:"tokensOut"`
+	// Strategy is the routing strategy the gateway applied, from
+	// X-OmniRoute-Decision (`strategy=auto`). Empty when it named none.
+	Strategy string `json:"strategy,omitempty"`
+	// Attempts is how many upstream attempts the gateway needed, from
+	// X-OmniRoute-Fallback-Attempts. Zero means it did not say.
+	Attempts  int   `json:"attempts,omitempty"`
+	TokensIn  int64 `json:"tokensIn"`
+	TokensOut int64 `json:"tokensOut"`
 	// CachedIn is the part of TokensIn the provider served from its prompt
 	// cache. Reported, never estimated: a provider that does not say leaves
 	// this zero, and zero means "not reported" rather than "measured miss" —
@@ -257,6 +279,12 @@ type ToolRequestedData struct {
 	Input   string `json:"input,omitempty"` // truncated for logs
 	Risk    string `json:"risk"`
 	AgentID string `json:"agentId,omitempty"`
+	// Path and Command are the two arguments a reader acts on, carried as the
+	// strings the tool was actually given. A client that searched Input for
+	// them was reading a truncated rendering of JSON and could come back empty
+	// on a call that named a file perfectly well.
+	Path    string `json:"path,omitempty"`
+	Command string `json:"command,omitempty"`
 }
 
 func (*ToolRequestedData) EventType() Type { return ToolRequested }
@@ -271,12 +299,17 @@ func (*ToolStartedData) EventType() Type { return ToolStarted }
 
 // ToolFinishedData accompanies ToolCompleted and ToolFailed.
 type ToolFinishedData struct {
-	Tool      string        `json:"tool"`
-	AgentID   string        `json:"agentId,omitempty"`
-	Status    string        `json:"status"` // "completed" | "failed" | "denied" | "cancelled"
-	Duration  time.Duration `json:"duration"`
-	Error     string        `json:"error,omitempty"`
-	OutputLen int           `json:"outputLen"`
+	Tool     string        `json:"tool"`
+	AgentID  string        `json:"agentId,omitempty"`
+	Status   string        `json:"status"` // "completed" | "failed" | "denied" | "cancelled"
+	Duration time.Duration `json:"duration"`
+	Error    string        `json:"error,omitempty"`
+	// Output is the tool's result, capped. A browser cannot read the
+	// terminal's scrollback, and OutputLen alone told a client that something
+	// came back without showing any of it — the one thing a transcript is for.
+	Output string `json:"output,omitempty"`
+	// OutputLen is the full length before the cap.
+	OutputLen int `json:"outputLen"`
 }
 
 func (*ToolFinishedData) EventType() Type { return ToolCompleted }
@@ -343,6 +376,15 @@ func (*RepairCompletedData) EventType() Type { return RepairCompleted }
 
 // ApprovalData accompanies ApprovalRequested/Granted/Denied.
 type ApprovalData struct {
+	// What the action would do, so a client can show it rather than a tool
+	// name: the exact command, the path an edit targets, and — for an edit —
+	// the content it would write and the content it would replace (both
+	// capped). A person deciding whether to allow a write needs the change,
+	// not the name of the tool that would make it.
+	Command string `json:"command,omitempty"`
+	Path    string `json:"path,omitempty"`
+	Content string `json:"content,omitempty"`
+	Before  string `json:"before,omitempty"`
 	// ID addresses one pending approval. A client that sees the request on the
 	// event stream needs something to answer with; without it the only
 	// possible reply is "approve whatever is currently waiting", which is a

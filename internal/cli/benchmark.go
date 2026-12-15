@@ -24,7 +24,9 @@ func newBenchmarkCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "benchmark",
-		Short: "Compare models and strategies on repeatable tasks",
+		Short: "Run the built-in tasks and compare models on them",
+		Example: `  omniharness benchmark
+  omniharness benchmark --models auto/best,openai/gpt-5 --iterations 3`,
 		Long: `Runs built-in benchmark tasks through the normal orchestrator and reports
 machine-readable results. Use --models to pin specific provider/model refs.`,
 		Args: cobra.NoArgs,

@@ -19,7 +19,7 @@ func AllTypes() []Type {
 		StrategySelected,
 		AgentCreated, AgentStarted, AgentPaused, AgentResumed, AgentUpdated,
 		AgentCompleted, AgentFailed, AgentCancelled, AgentTranscript,
-		ModelRequested, ModelResponded, ModelFailed,
+		ModelRequested, ModelDelta, ModelResponded, ModelFailed,
 		ToolRequested, ToolStarted, ToolCompleted, ToolFailed,
 		ObservationCreated,
 		ContextUpdated, ContextCondensed,

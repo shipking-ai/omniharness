@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"omniharness/internal/config"
+	"omniharness/internal/gateway"
 	"omniharness/internal/task"
 	"omniharness/internal/testutil"
 )
@@ -124,7 +125,14 @@ func TestConfigShowRedactsKey(t *testing.T) {
 }
 
 func TestRunHeadlessEndToEnd(t *testing.T) {
-	fake := testutil.NewFakeOmniRoute(t, testutil.FakeStep{Content: "all done"})
+	// The script reads a file before answering: a file task that never calls a
+	// tool is a failure now, and this test is about the end-to-end path. Two
+	// runs happen below, so the script has to cover both.
+	read := testutil.FakeStep{ToolCalls: []gateway.ToolCall{
+		testutil.ToolCall("c1", "read_file", `{"path":"README.md"}`),
+	}}
+	done := testutil.FakeStep{Content: "all done"}
+	fake := testutil.NewFakeOmniRoute(t, read, done, read, done)
 	dir := t.TempDir()
 	testutil.InitFakeWorkspace(t, dir)
 	t.Setenv("OMNIHARNESS_DATA_DIR", dir)
