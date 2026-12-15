@@ -41,14 +41,13 @@ func TestBubbleThemeColors(t *testing.T) {
 	if styles.userBubble.GetBackground() != lipgloss.Color(dark.userBg) {
 		t.Errorf("user bubble background = %v, want %v", styles.userBubble.GetBackground(), dark.userBg)
 	}
-	if styles.assistantBubble.GetBackground() != lipgloss.Color(dark.assistantBg) {
-		t.Errorf("assistant bubble background = %v, want %v", styles.assistantBubble.GetBackground(), dark.assistantBg)
-	}
 	if styles.userBubble.GetForeground() != lipgloss.Color(dark.userFg) {
 		t.Errorf("user bubble foreground = %v, want %v", styles.userBubble.GetForeground(), dark.userFg)
 	}
-	if styles.assistantBubble.GetForeground() != lipgloss.Color(dark.assistantFg) {
-		t.Errorf("assistant bubble foreground = %v, want %v", styles.assistantBubble.GetForeground(), dark.assistantFg)
+	// The assistant bubble is one clean box: no tint, no second rail. Its
+	// border carries the subtle colour instead.
+	if styles.assistantBorder.GetForeground() != lipgloss.Color(dark.subtle) {
+		t.Errorf("assistant border foreground = %v, want %v", styles.assistantBorder.GetForeground(), dark.subtle)
 	}
 }
 

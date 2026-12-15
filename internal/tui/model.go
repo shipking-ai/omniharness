@@ -310,10 +310,18 @@ type Styles struct {
 	border lipgloss.Style
 	footer lipgloss.Style
 	title  lipgloss.Style
-	// Chat bubbles: background tint plus a readable foreground.
+	// Chat bubbles: the user's has a tint; the assistant's is a clean box.
 	userBubble      lipgloss.Style
 	assistantBubble lipgloss.Style
-	palette         palette
+	userBorder      lipgloss.Style
+	assistantBorder lipgloss.Style
+	// Markdown runs inside the assistant bubble.
+	bold       lipgloss.Style
+	italic     lipgloss.Style
+	inlineCode lipgloss.Style
+	heading    lipgloss.Style
+	bullet     lipgloss.Style
+	palette    palette
 }
 
 // New builds the TUI model.
@@ -365,6 +373,13 @@ func makeStylesFor(light, truecolor, color bool) Styles {
 			title:           lipgloss.NewStyle().Bold(true),
 			userBubble:      lipgloss.NewStyle(),
 			assistantBubble: lipgloss.NewStyle(),
+			userBorder:      lipgloss.NewStyle().Bold(true),
+			assistantBorder: lipgloss.NewStyle().Faint(true),
+			bold:            lipgloss.NewStyle().Bold(true),
+			italic:          lipgloss.NewStyle().Italic(true),
+			inlineCode:      lipgloss.NewStyle().Bold(true),
+			heading:         lipgloss.NewStyle().Bold(true),
+			bullet:          lipgloss.NewStyle().Bold(true),
 			palette:         p,
 		}
 	}
@@ -382,7 +397,14 @@ func makeStylesFor(light, truecolor, color bool) Styles {
 		footer:          lipgloss.NewStyle().Foreground(c(p.dim)).Padding(0, 1),
 		title:           lipgloss.NewStyle().Bold(true),
 		userBubble:      lipgloss.NewStyle().Background(c(p.userBg)).Foreground(c(p.userFg)),
-		assistantBubble: lipgloss.NewStyle().Background(c(p.assistantBg)).Foreground(c(p.assistantFg)),
+		assistantBubble: lipgloss.NewStyle(),
+		userBorder:      lipgloss.NewStyle().Background(c(p.userBg)).Foreground(c(p.accent)).Bold(true),
+		assistantBorder: lipgloss.NewStyle().Foreground(c(p.subtle)),
+		bold:            lipgloss.NewStyle().Bold(true),
+		italic:          lipgloss.NewStyle().Italic(true),
+		inlineCode:      lipgloss.NewStyle().Bold(true).Foreground(c(p.accent)),
+		heading:         lipgloss.NewStyle().Bold(true).Foreground(c(p.accent)),
+		bullet:          lipgloss.NewStyle().Bold(true).Foreground(c(p.accent)),
 		palette:         p,
 	}
 }
@@ -1169,9 +1191,11 @@ func (m *Model) applyEvent(e event.Event) {
 		var d event.TaskCompletedData
 		decode(e, &d)
 		m.status = task.StatusCompleted
-		text := d.Summary
-		if text == "" {
-			text = d.Output
+		// The event summary is shortened for progress lines; Output carries
+		// the whole answer. Show the longer one, never the shortened copy.
+		text := d.Output
+		if len(d.Summary) > len(text) {
+			text = d.Summary
 		}
 		if text != "" {
 			m.prompt = text
@@ -1262,11 +1286,12 @@ func resultText(t *task.Task) string {
 		return ""
 	}
 	if t.Result != nil {
-		if t.Result.Summary != "" {
-			return t.Result.Summary
+		text := t.Result.Summary
+		if len(t.Result.Output) > len(text) {
+			text = t.Result.Output
 		}
-		if t.Result.Output != "" {
-			return t.Result.Output
+		if text != "" {
+			return text
 		}
 	}
 	return t.Error
@@ -1311,7 +1336,14 @@ func (m *Model) addAnswer(text string) {
 		if c.Kind != chatResult {
 			continue
 		}
-		if c.Text != text && strings.HasPrefix(text, c.Text) {
+		old := strings.TrimSpace(c.Text)
+		if old == text {
+			return
+		}
+		// A completion event can arrive with a shortened summary that ends in
+		// an ellipsis. The full task result must replace it, not be ignored.
+		prefix := strings.TrimSuffix(old, "…")
+		if len(text) >= len(old) && (strings.HasPrefix(text, old) || strings.HasPrefix(text, prefix)) {
 			m.conversation[i].Text = text
 		}
 		return

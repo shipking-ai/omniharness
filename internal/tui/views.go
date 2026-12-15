@@ -5,6 +5,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/charmbracelet/lipgloss"
 
@@ -464,82 +465,388 @@ func (m *Model) chatLines() []string {
 	return out
 }
 
-// bubbleMaxWidth caps a chat bubble so a long answer does not become a
-// full-width wall of text on a wide terminal.
-const bubbleMaxWidth = 70
+// bubbleMaxWidth caps a chat bubble on a very wide terminal. The cap is high
+// enough that a 120-column terminal gets a wide reply, not a half-width one.
+const bubbleMaxWidth = 120
 
-// bubbleRow is one line inside a bubble. Code rows keep their indentation and
-// get a thin code rail instead of wrapping.
-type bubbleRow struct {
-	text string
-	code bool
+// inlineStyle is one run of styled text inside a message.
+type inlineStyle int
+
+const (
+	stylePlain inlineStyle = iota
+	styleBold
+	styleItalic
+	styleCode
+	styleHeading
+	styleBullet
+)
+
+type inlineSpan struct {
+	text  string
+	style inlineStyle
 }
 
-// messageRows turns message text into bubble rows. Fenced code blocks become
-// code rows with the fences removed; prose wraps to the bubble's inner width.
-func messageRows(text string, inner int) []bubbleRow {
+// bubbleRow is one line inside a bubble. Code rows keep their indentation and
+// get a thin code rail; prose rows carry styled spans.
+type bubbleRow struct {
+	spans []inlineSpan
+	text  string
+	code  bool
+	blank bool
+}
+
+// spanWord is one word with the style of the span it came from.
+type spanWord struct {
+	text        string
+	style       inlineStyle
+	spaceBefore bool
+}
+
+func rowWidth(row bubbleRow) int {
+	if row.code {
+		return 2 + lipgloss.Width(row.text)
+	}
+	w := 0
+	for _, span := range row.spans {
+		w += lipgloss.Width(span.text)
+	}
+	return w
+}
+
+// parseInline turns **bold**, *italic*, __bold__, _italic_ and `code` into
+// styled spans. Unmatched markers stay as plain text.
+func parseInline(s string) []inlineSpan {
+	var out []inlineSpan
+	var plain strings.Builder
+	flush := func() {
+		if plain.Len() > 0 {
+			out = append(out, inlineSpan{text: plain.String()})
+			plain.Reset()
+		}
+	}
+	for i := 0; i < len(s); {
+		switch {
+		case s[i] == '`':
+			if j := strings.IndexByte(s[i+1:], '`'); j >= 0 {
+				flush()
+				out = append(out, inlineSpan{text: s[i+1 : i+1+j], style: styleCode})
+				i += j + 2
+				continue
+			}
+		case strings.HasPrefix(s[i:], "**"):
+			if j := strings.Index(s[i+2:], "**"); j >= 0 {
+				flush()
+				out = append(out, inlineSpan{text: s[i+2 : i+2+j], style: styleBold})
+				i += j + 4
+				continue
+			}
+		case strings.HasPrefix(s[i:], "__"):
+			if j := strings.Index(s[i+2:], "__"); j >= 0 {
+				flush()
+				out = append(out, inlineSpan{text: s[i+2 : i+2+j], style: styleBold})
+				i += j + 4
+				continue
+			}
+		case s[i] == '*':
+			if j := strings.IndexByte(s[i+1:], '*'); j >= 0 {
+				flush()
+				out = append(out, inlineSpan{text: s[i+1 : i+1+j], style: styleItalic})
+				i += j + 2
+				continue
+			}
+		case s[i] == '_':
+			if j := strings.IndexByte(s[i+1:], '_'); j >= 0 {
+				flush()
+				out = append(out, inlineSpan{text: s[i+1 : i+1+j], style: styleItalic})
+				i += j + 2
+				continue
+			}
+		}
+		plain.WriteByte(s[i])
+		i++
+	}
+	flush()
+	return out
+}
+
+// tokenizeSpans splits styled spans into words and remembers whether a space
+// came before each word, so wrapping can keep word boundaries.
+func tokenizeSpans(spans []inlineSpan) []spanWord {
+	var out []spanWord
+	pendingSpace := false
+	for _, span := range spans {
+		var word strings.Builder
+		flush := func() {
+			if word.Len() == 0 {
+				return
+			}
+			out = append(out, spanWord{text: word.String(), style: span.style, spaceBefore: pendingSpace && len(out) > 0})
+			word.Reset()
+			pendingSpace = false
+		}
+		for _, r := range span.text {
+			if unicode.IsSpace(r) {
+				flush()
+				if len(out) > 0 {
+					pendingSpace = true
+				}
+				continue
+			}
+			word.WriteRune(r)
+		}
+		flush()
+	}
+	return out
+}
+
+// wrapSpans wraps styled words to inner columns. prefix is drawn on the first
+// row and cont on later rows, so a bullet gets a hanging indent.
+func wrapSpans(spans []inlineSpan, inner int, prefix, cont string) []bubbleRow {
+	prefixW := lipgloss.Width(prefix)
+	contW := lipgloss.Width(cont)
+	max := inner - maxInt(prefixW, contW)
+	if max < 1 {
+		max = 1
+	}
+	words := tokenizeSpans(spans)
+	var rows []bubbleRow
+	var cur []inlineSpan
+	curW := 0
+	first := true
+	flush := func() {
+		p := prefix
+		style := styleBullet
+		if !first {
+			p = cont
+			style = stylePlain
+		}
+		rowSpans := make([]inlineSpan, 0, len(cur)+1)
+		if p != "" {
+			rowSpans = append(rowSpans, inlineSpan{text: p, style: style})
+		}
+		rowSpans = append(rowSpans, cur...)
+		rows = append(rows, bubbleRow{spans: rowSpans})
+		cur = nil
+		curW = 0
+		first = false
+	}
+	for _, word := range words {
+		sep := 0
+		if len(cur) > 0 && word.spaceBefore {
+			sep = 1
+		}
+		w := lipgloss.Width(word.text)
+		if len(cur) > 0 && curW+sep+w > max {
+			flush()
+			sep = 0
+		}
+		if w > max {
+			rest := word.text
+			for rest != "" {
+				avail := max - curW
+				if avail < 1 {
+					flush()
+					avail = max
+				}
+				head, tail := cutPlain(rest, avail)
+				if head == "" {
+					head, tail = cutPlain(rest, max)
+				}
+				if sep > 0 && len(cur) > 0 {
+					cur = append(cur, inlineSpan{text: " "})
+					curW++
+				}
+				sep = 0
+				cur = append(cur, inlineSpan{text: head, style: word.style})
+				curW += lipgloss.Width(head)
+				rest = tail
+				if rest != "" {
+					flush()
+				}
+			}
+			continue
+		}
+		if sep > 0 {
+			cur = append(cur, inlineSpan{text: " "})
+			curW++
+		}
+		cur = append(cur, inlineSpan{text: word.text, style: word.style})
+		curW += w
+	}
+	if len(cur) > 0 || len(rows) == 0 {
+		flush()
+	}
+	return rows
+}
+
+func headingText(s string) (int, string, bool) {
+	n := 0
+	for n < len(s) && s[n] == '#' {
+		n++
+	}
+	if n == 0 || n > 6 || n >= len(s) || s[n] != ' ' {
+		return 0, "", false
+	}
+	return n, strings.TrimSpace(s[n:]), true
+}
+
+func bulletText(s string) (string, bool) {
+	if len(s) >= 2 && (s[0] == '-' || s[0] == '*' || s[0] == '+') && s[1] == ' ' {
+		return strings.TrimSpace(s[2:]), true
+	}
+	return "", false
+}
+
+func numberedText(s string) (string, string, bool) {
+	i := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	if i == 0 || i+1 >= len(s) || s[i] != '.' || s[i+1] != ' ' {
+		return "", "", false
+	}
+	prefix := s[:i+1] + " "
+	return prefix, strings.TrimSpace(s[i+2:]), true
+}
+
+// wrapCodeLine keeps every character of a code line. A long line is split
+// into chunks instead of being cut with an ellipsis.
+func wrapCodeLine(s string, max int) []string {
+	if max < 1 {
+		max = 1
+	}
+	s = strings.ReplaceAll(s, "\t", "    ")
+	if s == "" {
+		return []string{""}
+	}
+	var out []string
+	for lipgloss.Width(s) > max {
+		head, rest := cutPlain(s, max)
+		if head == "" {
+			head, rest = cutPlain(s, max)
+		}
+		out = append(out, head)
+		s = rest
+	}
+	out = append(out, s)
+	return out
+}
+
+// messageRows turns message text into bubble rows. Assistant text is parsed as
+// markdown: headings, bullets, inline styles and fenced code blocks. User text
+// stays literal and only wraps.
+func messageRows(text string, inner int, markdown bool) []bubbleRow {
 	if inner < 1 {
 		inner = 1
 	}
 	var rows []bubbleRow
+	blank := func() {
+		if len(rows) == 0 || rows[len(rows)-1].blank {
+			return
+		}
+		rows = append(rows, bubbleRow{blank: true})
+	}
+	if !markdown {
+		for _, raw := range strings.Split(text, "\n") {
+			raw = strings.TrimRight(raw, " \t")
+			if strings.TrimSpace(raw) == "" {
+				blank()
+				continue
+			}
+			for _, l := range wrapPlain(raw, inner) {
+				rows = append(rows, bubbleRow{spans: []inlineSpan{{text: l}}})
+			}
+		}
+		for len(rows) > 0 && rows[len(rows)-1].blank {
+			rows = rows[:len(rows)-1]
+		}
+		return rows
+	}
+
 	inCode := false
 	for _, raw := range strings.Split(text, "\n") {
 		trimmed := strings.TrimSpace(raw)
 		if strings.HasPrefix(trimmed, "```") {
 			if !inCode {
 				inCode = true
-				if len(rows) > 0 && rows[len(rows)-1].text != "" {
-					rows = append(rows, bubbleRow{})
-				}
+				blank()
 			} else {
 				inCode = false
-				if len(rows) > 0 && rows[len(rows)-1].text != "" {
-					rows = append(rows, bubbleRow{})
-				}
+				blank()
 			}
 			continue
 		}
 		if inCode {
-			rows = append(rows, bubbleRow{text: strings.TrimRight(raw, " \t"), code: true})
+			for _, cl := range wrapCodeLine(raw, maxInt(1, inner-2)) {
+				rows = append(rows, bubbleRow{code: true, text: cl})
+			}
 			continue
 		}
 		if trimmed == "" {
-			rows = append(rows, bubbleRow{})
+			blank()
 			continue
 		}
-		for _, l := range wrapPlain(raw, inner) {
-			rows = append(rows, bubbleRow{text: l})
+		if _, heading, ok := headingText(trimmed); ok {
+			spans := parseInline(heading)
+			for i := range spans {
+				spans[i].style = styleHeading
+			}
+			rows = append(rows, wrapSpans(spans, inner, "", "")...)
+			continue
 		}
+		if rest, ok := bulletText(trimmed); ok {
+			rows = append(rows, wrapSpans(parseInline(rest), inner, "• ", "  ")...)
+			continue
+		}
+		if prefix, rest, ok := numberedText(trimmed); ok {
+			rows = append(rows, wrapSpans(parseInline(rest), inner, prefix, spaces(lipgloss.Width(prefix)))...)
+			continue
+		}
+		rows = append(rows, wrapSpans(parseInline(trimmed), inner, "", "")...)
 	}
-	for len(rows) > 0 && rows[len(rows)-1].text == "" && !rows[len(rows)-1].code {
+	for len(rows) > 0 && rows[len(rows)-1].blank {
 		rows = rows[:len(rows)-1]
 	}
 	return rows
 }
 
-// bubbleLines renders one message as a rounded bubble with a subtle tint and
-// a side rail: the user's bubble is right-aligned with an accent rail on the
-// right, the assistant's is left-aligned with a subtle rail on the left. Text
-// wraps inside the bubble, code blocks keep a code rail, and long words are
-// cut rather than overflowing.
+func (m *Model) renderSpans(spans []inlineSpan) string {
+	var b strings.Builder
+	for _, span := range spans {
+		switch span.style {
+		case styleBold:
+			b.WriteString(m.styles.bold.Render(span.text))
+		case styleItalic:
+			b.WriteString(m.styles.italic.Render(span.text))
+		case styleCode:
+			b.WriteString(m.styles.inlineCode.Render(span.text))
+		case styleHeading:
+			b.WriteString(m.styles.heading.Render(span.text))
+		case styleBullet:
+			b.WriteString(m.styles.bullet.Render(span.text))
+		default:
+			b.WriteString(span.text)
+		}
+	}
+	return b.String()
+}
+
+// bubbleLines renders one message as a single rounded bubble. The user's
+// bubble is right-aligned and tinted; the assistant's is left-aligned and
+// clean. There is no second rail outside the box. Text wraps on word
+// boundaries, code blocks keep a code rail, and nothing is cut with an
+// ellipsis.
 func (m *Model) bubbleLines(text string, width int, user bool) []string {
 	if strings.TrimSpace(text) == "" {
 		return nil
 	}
 	margin := 1
-	rail := width >= 12
-	railW := 0
-	if rail {
-		railW = 2
-	}
-	maxOuter := width - 2*margin - railW
+	maxOuter := width - 2*margin
 	if maxOuter > bubbleMaxWidth {
 		maxOuter = bubbleMaxWidth
 	}
 	if maxOuter < 8 {
 		margin = 0
-		rail = false
-		railW = 0
 		maxOuter = width
 		if maxOuter < 4 {
 			maxOuter = 4
@@ -549,14 +856,10 @@ func (m *Model) bubbleLines(text string, width int, user bool) []string {
 	if innerMax < 1 {
 		innerMax = 1
 	}
-	rows := messageRows(text, innerMax)
+	rows := messageRows(text, innerMax, !user)
 	natural := 0
 	for _, row := range rows {
-		w := lipgloss.Width(row.text)
-		if row.code {
-			w += 2
-		}
-		if w > natural {
+		if w := rowWidth(row); w > natural {
 			natural = w
 		}
 	}
@@ -575,15 +878,17 @@ func (m *Model) bubbleLines(text string, width int, user bool) []string {
 		inner = 1
 	}
 	if inner != innerMax {
-		rows = messageRows(text, inner)
+		rows = messageRows(text, inner, !user)
 	}
 
-	style := m.styles.assistantBubble
+	border := m.styles.assistantBorder
+	contentStyle := m.styles.assistantBubble
 	if user {
-		style = m.styles.userBubble
+		border = m.styles.userBorder
+		contentStyle = m.styles.userBubble
 	}
-	top := "╭" + strings.Repeat("─", outer-2) + "╮"
-	bottom := "╰" + strings.Repeat("─", outer-2) + "╯"
+	top := border.Render("╭" + strings.Repeat("─", outer-2) + "╮")
+	bottom := border.Render("╰" + strings.Repeat("─", outer-2) + "╯")
 	lines := make([]string, 0, len(rows)+3)
 	if width >= 24 {
 		if user {
@@ -593,25 +898,23 @@ func (m *Model) bubbleLines(text string, width int, user bool) []string {
 		}
 	}
 	bubble := make([]string, 0, len(rows)+2)
-	bubble = append(bubble, style.Render(top))
+	bubble = append(bubble, top)
 	for _, row := range rows {
-		content := row.text
+		var content string
 		if row.code {
-			code := strings.ReplaceAll(row.text, "\t", "    ")
-			content = "│ " + clipLine(code, maxInt(1, inner-2))
+			content = m.styles.subtle.Render("│ ") + contentStyle.Render(row.text)
+		} else {
+			content = m.renderSpans(row.spans)
 		}
 		content = padToWidth(content, inner)
-		bubble = append(bubble, style.Render("│ "+content+" │"))
-	}
-	bubble = append(bubble, style.Render(bottom))
-	for _, line := range bubble {
-		if rail {
-			if user {
-				line = line + " " + m.styles.accent.Render("┃")
-			} else {
-				line = m.styles.subtle.Render("┃") + " " + line
-			}
+		if user {
+			bubble = append(bubble, border.Render("│ ")+contentStyle.Render(content)+border.Render(" │"))
+		} else {
+			bubble = append(bubble, m.styles.assistantBorder.Render("│ ")+content+m.styles.assistantBorder.Render(" │"))
 		}
+	}
+	bubble = append(bubble, bottom)
+	for _, line := range bubble {
 		pad := margin
 		if user {
 			pad = width - lipgloss.Width(line) - margin
