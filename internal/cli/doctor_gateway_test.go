@@ -64,9 +64,9 @@ func (s *doctorStub) server(t *testing.T) *httptest.Server {
 	return httptest.NewServer(mux)
 }
 
-// runChecks runs the gateway block against the stub and returns the lines as
+// runGatewayChecks runs the gateway block against the stub and returns the lines as
 // "level name detail".
-func runChecks(t *testing.T, srv *httptest.Server, key string) []string {
+func runGatewayChecks(t *testing.T, srv *httptest.Server, key string) []string {
 	t.Helper()
 	cfg := config.Default()
 	cfg.OmniRoute.Endpoint = srv.URL
@@ -117,7 +117,7 @@ func TestDoctorGatewayHealthy(t *testing.T) {
 	srv := stub.server(t)
 	defer srv.Close()
 
-	lines := runChecks(t, srv, "sk-test-1234")
+	lines := runGatewayChecks(t, srv, "sk-test-1234")
 	joined := strings.Join(lines, "\n")
 	for _, want := range []string{
 		"ok omniroute endpoint " + srv.URL + " HTTP 200 in",
@@ -182,15 +182,15 @@ func TestDoctorGatewayKeyRefusedAndMissing(t *testing.T) {
 	srv := stub.server(t)
 	defer srv.Close()
 
-	refused := findLine(t, runChecks(t, srv, "sk-test-1234"), "omniroute auth")
+	refused := findLine(t, runGatewayChecks(t, srv, "sk-test-1234"), "omniroute auth")
 	if !strings.HasPrefix(refused, "FAIL ") || !strings.Contains(refused, "key rejected") {
 		t.Fatalf("refused key line = %q", refused)
 	}
-	missing := findLine(t, runChecks(t, srv, ""), "omniroute auth")
+	missing := findLine(t, runGatewayChecks(t, srv, ""), "omniroute auth")
 	if !strings.Contains(missing, "key missing") || !strings.Contains(missing, "setup") {
 		t.Fatalf("missing key line = %q", missing)
 	}
-	catalog := findLine(t, runChecks(t, srv, "sk-test-1234"), "catalog")
+	catalog := findLine(t, runGatewayChecks(t, srv, "sk-test-1234"), "catalog")
 	if !strings.Contains(catalog, "rejected the key") {
 		t.Fatalf("catalog line = %q", catalog)
 	}
@@ -202,7 +202,7 @@ func TestDoctorGatewayCatalog503(t *testing.T) {
 	srv := stub.server(t)
 	defer srv.Close()
 
-	lines := runChecks(t, srv, "sk-test-1234")
+	lines := runGatewayChecks(t, srv, "sk-test-1234")
 	catalog := findLine(t, lines, "catalog")
 	if !strings.Contains(catalog, "HTTP 503") || !strings.Contains(catalog, "rebuilding") {
 		t.Fatalf("catalog line = %q", catalog)
@@ -220,7 +220,7 @@ func TestDoctorGatewayTimesOut(t *testing.T) {
 	defer srv.Close()
 
 	start := time.Now()
-	lines := runChecks(t, srv, "sk-test-1234")
+	lines := runGatewayChecks(t, srv, "sk-test-1234")
 	if took := time.Since(start); took > 2*doctorProbeTimeout {
 		t.Fatalf("a hanging gateway held the checks for %s", took)
 	}
@@ -237,7 +237,7 @@ func TestDoctorGatewayWithoutTheRoutes(t *testing.T) {
 	srv := stub.server(t)
 	defer srv.Close()
 
-	lines := runChecks(t, srv, "sk-test-1234")
+	lines := runGatewayChecks(t, srv, "sk-test-1234")
 	if endpoint := findLine(t, lines, "omniroute endpoint"); !strings.Contains(endpoint, "no /api/health route") {
 		t.Fatalf("endpoint line = %q", endpoint)
 	}

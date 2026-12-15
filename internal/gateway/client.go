@@ -118,9 +118,10 @@ type ChatResponse struct {
 	// Provider is the route that answered, from X-OmniRoute-Provider, or the
 	// provider part of X-OmniRoute-Decision when that header is the only one.
 	Provider string
-	// Model is the upstream model that produced the reply, from
-	// X-OmniRoute-Model. The requested id may be a combo that ran elsewhere.
-	Model string
+	// Model is the model that produced the reply: the gateway's JSON model
+	// field, or X-OmniRoute-Model when the reply carried no model field. The
+	// requested id may be a combo that ran elsewhere.
+	Model string `json:"model,omitempty"`
 	// Strategy is the routing strategy the gateway applied, from
 	// X-OmniRoute-Decision (`strategy=auto`).
 	Strategy string
@@ -146,6 +147,11 @@ type Usage struct {
 	PromptTokens     int64 `json:"prompt_tokens"`
 	CompletionTokens int64 `json:"completion_tokens"`
 	TotalTokens      int64 `json:"total_tokens"`
+	// PromptTokensDetails reports how much of PromptTokens the provider
+	// served from its prompt cache. Absent means not reported, not zero.
+	PromptTokensDetails *struct {
+		CachedTokens int64 `json:"cached_tokens"`
+	} `json:"prompt_tokens_details,omitempty"`
 }
 
 // APIError is an error envelope some gateways return with a 200 status.
@@ -503,7 +509,11 @@ func readRouteHeaders(h http.Header, out *ChatResponse) {
 		out.Provider = decisionProvider
 	}
 	out.Strategy = strategy
-	out.Model = strings.TrimSpace(h.Get("X-OmniRoute-Model"))
+	// The reply's JSON model field names what actually answered; use the
+	// header only when the reply carried no model field of its own.
+	if m := strings.TrimSpace(h.Get("X-OmniRoute-Model")); m != "" && out.Model == "" {
+		out.Model = m
+	}
 	if v, ok := headerNumber(h, "X-OmniRoute-Response-Cost"); ok {
 		out.CostUSD = v
 		out.CostKnown = true

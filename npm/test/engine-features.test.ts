@@ -4,8 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import { test } from 'node:test';
-import { createMastraEngine, type HarnessEvent } from '../src/agent/agentLoop.js';
-import { listenOnFreePort } from './localserver.js';
+import { createMastraEngine, type HarnessEvent } from '../src/agent/mastraEngine.js';
 
 interface ResponseEnvelope { choices?: Array<{ finish_reason?: string; message?: Record<string, unknown> }> }
 
@@ -25,7 +24,7 @@ function toSSE(payload: ResponseEnvelope): string {
   return chunks.join('\n');
 }
 
-async function chatServer(handler: () => unknown) {
+function chatServer(handler: () => unknown) {
   const calls: Array<{ messages: Array<Record<string, unknown>>; tools?: Array<{ function: { name: string } }> }> = [];
   const instance = http.createServer(async (req, res) => {
     const chunks: Buffer[] = [];
@@ -35,15 +34,17 @@ async function chatServer(handler: () => unknown) {
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     res.end(toSSE(handler() as ResponseEnvelope));
   });
-  const port = await listenOnFreePort(instance);
-  return { calls, url: `http://localhost:${port}`, close: () => instance.close() };
+  instance.listen(0);
+  const address = instance.address();
+  if (!address || typeof address === 'string') throw new Error('server did not bind');
+  return { calls, url: `http://localhost:${address.port}`, close: () => instance.close() };
 }
 
 const stop = { choices: [{ finish_reason: 'stop', message: { content: 'ok' } }] };
 
 test('streams reasoning and text deltas as they arrive', async () => {
   const emitted: HarnessEvent[] = [];
-  const live = await chatServer(() => ({
+  const live = chatServer(() => ({
     choices: [{ finish_reason: 'stop', message: { content: 'hello', reasoning: 'thinking first' } }],
   }));
   try {
@@ -63,7 +64,7 @@ test('approval gate denies a risky write when the handler rejects it', async () 
     { choices: [{ finish_reason: 'tool_calls', message: { content: '', tool_calls: [{ id: 'call_w', type: 'function', function: { name: 'write_file', arguments: JSON.stringify({ path: 'x.txt', content: 'secret' }) } }] } }] },
     { choices: [{ finish_reason: 'stop', message: { content: 'refused' } }] },
   ];
-  const live = await chatServer(() => responses.shift() ?? stop);
+  const live = chatServer(() => responses.shift() ?? stop);
   try {
     const engine = await createMastraEngine({ workspaceRoot: os.tmpdir(), endpoint: live.url });
     engine.subscribe((event) => emitted.push(event));
@@ -82,7 +83,7 @@ test('approval gate approves a risky write and the file is created', async () =>
     { choices: [{ finish_reason: 'tool_calls', message: { content: '', tool_calls: [{ id: 'call_w2', type: 'function', function: { name: 'write_file', arguments: JSON.stringify({ path: 'made.txt', content: 'data' }) } }] } }] },
     { choices: [{ finish_reason: 'stop', message: { content: 'done' } }] },
   ];
-  const live = await chatServer(() => responses.shift() ?? stop);
+  const live = chatServer(() => responses.shift() ?? stop);
   try {
     const engine = await createMastraEngine({ workspaceRoot: workspace, endpoint: live.url });
     engine.setApprovalHandler(async () => ({ approved: true }));
@@ -98,7 +99,7 @@ test('a chosen trust scope auto-approves later matching calls without re-prompti
     { choices: [{ finish_reason: 'tool_calls', message: { content: '', tool_calls: [{ id: 'c2', type: 'function', function: { name: 'write_file', arguments: JSON.stringify({ path: 'two.txt', content: '2' }) } }] } }] },
     { choices: [{ finish_reason: 'stop', message: { content: 'done' } }] },
   ];
-  const live = await chatServer(() => responses.shift() ?? stop);
+  const live = chatServer(() => responses.shift() ?? stop);
   try {
     const engine = await createMastraEngine({ workspaceRoot: workspace, endpoint: live.url });
     let prompts = 0;
@@ -117,7 +118,7 @@ test('attachments ride the modality bridge as image parts and are listed', async
   const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'oh-attach-'));
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
   await fs.writeFile(path.join(workspace, 'pic.png'), png);
-  const live = await chatServer(() => stop);
+  const live = chatServer(() => stop);
   try {
     const engine = await createMastraEngine({ workspaceRoot: workspace, endpoint: live.url });
     const emitted: HarnessEvent[] = [];
@@ -138,7 +139,7 @@ test('attachments ride the modality bridge as image parts and are listed', async
 test('non-image attachments are passed as a text note without data URLs', async () => {
   const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'oh-attach2-'));
   await fs.writeFile(path.join(workspace, 'notes.txt'), 'hello');
-  const live = await chatServer(() => stop);
+  const live = chatServer(() => stop);
   try {
     const engine = await createMastraEngine({ workspaceRoot: workspace, endpoint: live.url });
     await engine.attach(['notes.txt']);
@@ -151,7 +152,7 @@ test('non-image attachments are passed as a text note without data URLs', async 
 
 test('attach fails loudly for missing files', async () => {
   const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'oh-attach3-'));
-  const live = await chatServer(() => stop);
+  const live = chatServer(() => stop);
   try {
     const engine = await createMastraEngine({ workspaceRoot: workspace, endpoint: live.url });
     await assert.rejects(engine.attach(['nope.txt']), /attach failed/);
@@ -170,7 +171,7 @@ test('skills from OMNIHARNESS.md are loaded, offered to the model, and executabl
     { choices: [{ finish_reason: 'tool_calls', message: { content: '', tool_calls: [{ id: 'call_g', type: 'function', function: { name: 'greet', arguments: JSON.stringify({ name: 'world' }) } }] } }] },
     { choices: [{ finish_reason: 'stop', message: { content: 'greeted' } }] },
   ];
-  const live = await chatServer(() => responses.shift() ?? stop);
+  const live = chatServer(() => responses.shift() ?? stop);
   try {
     const engine = await createMastraEngine({ workspaceRoot: workspace, endpoint: live.url, shellAllowed: true });
     assert.equal(engine.skills.length, 1);
@@ -184,7 +185,7 @@ test('skills from OMNIHARNESS.md are loaded, offered to the model, and executabl
 test('CRAZY runSwarm fans pending todos across parallel workers and drains the queue', async () => {
   const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'oh-swarm-'));
   // Every worker turn just says "ok" (no tool calls) so each claimed todo completes in one round.
-  const live = await chatServer(() => stop);
+  const live = chatServer(() => stop);
   const events: HarnessEvent[] = [];
   try {
     const engine = await createMastraEngine({ workspaceRoot: workspace, endpoint: live.url, mode: 'crazy' });
@@ -206,7 +207,7 @@ test('CRAZY runSwarm fans pending todos across parallel workers and drains the q
 
 test('runSwarm is inert outside CRAZY mode', async () => {
   const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'oh-swarm-off-'));
-  const live = await chatServer(() => stop);
+  const live = chatServer(() => stop);
   try {
     const engine = await createMastraEngine({ workspaceRoot: workspace, endpoint: live.url, mode: 'build' });
     (engine.state as { taskQueue: unknown }).taskQueue = [{ id: 'a', title: 'x', status: 'pending' }, { id: 'b', title: 'y', status: 'pending' }];

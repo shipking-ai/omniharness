@@ -2,29 +2,10 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { HarnessMessage, TodoItem } from './types/index.js';
 
-/**
- * What a session cost, as the gateway measured it when it was saved.
- *
- * Every field is optional, and an absent one is left out rather than
-exported as zero: a snapshot with no cost must not read as a free session.
- */
-export interface StoredUsage {
-  tokensIn?: number;
-  tokensOut?: number;
-  costUSD?: number;
-}
-
 export interface StoredSession {
   messages: HarnessMessage[];
   taskQueue: TodoItem[];
   savedAt: string;
-  /**
-   * Read-only facts about how the session ended. Both were added after the
-   * first snapshots were written, so both are optional: an old file has
-   * neither, and the session list shows nothing for them rather than guessing.
-   */
-  usage?: StoredUsage;
-  state?: string;
 }
 
 const SESSION_FILE = 'session.json';
@@ -64,21 +45,7 @@ export async function loadSession(root: string): Promise<StoredSession | null> {
             typeof (item as TodoItem).status === 'string')
           .map((item) => ({ id: item.id, title: item.title, status: item.status }))
       : [];
-    const session: StoredSession = { messages: clean, taskQueue, savedAt: String((data as { savedAt?: unknown }).savedAt ?? '') };
-    // Copied across only when present and well-formed; a snapshot written
-    // before these existed loads exactly as it did.
-    const state = (data as { state?: unknown }).state;
-    if (typeof state === 'string' && state !== '') session.state = state;
-    const usageRaw = (data as { usage?: unknown }).usage;
-    if (typeof usageRaw === 'object' && usageRaw !== null) {
-      const usage: StoredUsage = {};
-      for (const key of ['tokensIn', 'tokensOut', 'costUSD'] as const) {
-        const value = (usageRaw as Record<string, unknown>)[key];
-        if (typeof value === 'number' && Number.isFinite(value) && value >= 0) usage[key] = value;
-      }
-      if (Object.keys(usage).length > 0) session.usage = usage;
-    }
-    return session;
+    return { messages: clean, taskQueue, savedAt: String((data as { savedAt?: unknown }).savedAt ?? '') };
   } catch {
     return null;
   }

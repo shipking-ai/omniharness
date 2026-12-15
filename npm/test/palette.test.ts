@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { palette, supportsTrueColor } from '../src/ui/palette.js';
+import { palette, supportsTrueColor } from '../src/tui/theme/palette.js';
 
 test('truecolor is detected via COLORTERM', () => {
   assert.equal(supportsTrueColor({ COLORTERM: 'truecolor' }), true);
@@ -12,15 +12,18 @@ test('truecolor is detected via COLORTERM', () => {
 test('truecolor palette resolves hex colors', () => {
   const p = palette({ COLORTERM: 'truecolor' });
   assert.match(p.accent, /^#/);
-  assert.deepEqual(Object.keys(p).sort(), ['accent', 'error', 'info', 'muted', 'success', 'warn']);
+  assert.deepEqual(Object.keys(p).sort(), ['accent', 'error', 'info', 'muted', 'success', 'surface', 'warn']);
+  assert.match(p.surface as string, /^#/, 'the one background role is a colour when there is truecolor');
 });
 
 test('ANSI fallback uses named colors when COLORTERM is unsupported', () => {
   const p = palette({});
+  assert.equal(
+    p.surface, undefined,
+    'there is no safe way to tint a background out of the ANSI sixteen, so it is left alone',
+  );
   assert.equal(p.accent, 'blue');
   assert.equal(p.success, 'green');
   assert.equal(p.error, 'red');
-  // One accent, so the fallback has no second highlight hue either: `info`
-  // is the accent, not a cyan that only exists to be a different colour.
-  assert.equal(p.info, p.accent);
+  assert.equal(p.info, 'cyan');
 });

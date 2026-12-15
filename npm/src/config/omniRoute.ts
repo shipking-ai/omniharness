@@ -1,4 +1,5 @@
 import type { ChatWireMessage, CompressionTracker, OmniRouteMetrics, ToolCallRequest, UsageTracker } from '../types/index.js';
+import { createChannelSplitter, parseInlineToolCall, splitContent, type ContentPiece } from './channels.js';
 
 /** Deltas surfaced incrementally while a streaming completion is in flight. */
 export type StreamDelta =
@@ -100,7 +101,21 @@ export interface ChatResult {
   finishReason: 'stop' | 'tool_calls' | 'length' | 'content_filter' | string;
   reasoning?: string;
   toolCalls?: readonly ToolCallRequest[];
-  usage?: { inputTokens: number; outputTokens: number; totalTokens: number };
+  usage?: {
+    inputTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+    /**
+     * How much of `inputTokens` the provider served from its prompt cache.
+     *
+     * An agent loop re-sends the same frame every turn, so this is the
+     * difference between paying for that frame once and paying for it once per
+     * step. It is read off the reply and never inferred: a provider that does
+     * not report it leaves this `undefined`, which means "not reported" and
+     * must not be rendered as a measured zero.
+     */
+    cachedInputTokens?: number;
+  };
   headers: Headers;
   compression?: CompressionInfo;
 }
@@ -293,7 +308,7 @@ export class OmniRouteClient {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ model, messages, stream: true, tools: options.tools }),
     });
-    const usage: { inputTokens: number; outputTokens: number; totalTokens: number } = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+    const usage: { inputTokens: number; outputTokens: number; totalTokens: number; cachedInputTokens?: number } = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
     let finishReason: ChatResult['finishReason'] = 'stop';
     let content = '';
     let reasoning = '';
@@ -301,12 +316,40 @@ export class OmniRouteClient {
     let lineBuffer = '';
     // Partially-accumulated tool calls keyed by stream index.
     const toolStreams = new Map<number, { id: string; name: string; argsFragments: string[] }>();
+    /** Calls the provider wrote into `content` instead of `tool_calls`. */
+    const inlineToolCalls: ToolCallRequest[] = [];
     // OmniRoute's response headers are sent at stream start, before the
     // latency, usage and cost are known, so on a stream they carry zeros. With
     // OMNIROUTE_SSE_COMMENTS on, the gateway ends the stream with the same
     // fields as `: x-omniroute-<name>=<value>` comment lines — the values that
     // were final. They are collected here and read like a second header set.
     const trailer = new Headers();
+    const channels = createChannelSplitter();
+    let inlineCalls = 0;
+
+    /** Route one classified piece of content to the channel it belongs to. */
+    const takePiece = (piece: ContentPiece): void => {
+      if (piece.kind === 'text') {
+        content += piece.text;
+        options.onDelta?.({ type: 'text', delta: piece.text });
+        return;
+      }
+      if (piece.kind === 'reasoning') {
+        reasoning += piece.text;
+        options.onDelta?.({ type: 'reasoning', delta: piece.text });
+        return;
+      }
+      inlineCalls += 1;
+      const call = parseInlineToolCall(piece.raw, inlineCalls);
+      // An envelope that will not parse is dropped, not shown: it is protocol
+      // either way, and a malformed one is not a call anybody can run.
+      if (call === null) return;
+      const request: ToolCallRequest = {
+        id: call.id, type: 'function', function: { name: call.name, arguments: call.arguments },
+      };
+      inlineToolCalls.push(request);
+      options.onDelta?.({ type: 'tool_call', call: request });
+    };
 
     const flushData = (line: string): void => {
       if (line.startsWith(':')) {
@@ -326,6 +369,8 @@ export class OmniRouteClient {
         usage.inputTokens = this.number(chunk.usage.prompt_tokens);
         usage.outputTokens = this.number(chunk.usage.completion_tokens);
         usage.totalTokens = this.number(chunk.usage.total_tokens);
+        const cached = this.cachedInputTokens(chunk.usage);
+        if (cached !== undefined) usage.cachedInputTokens = cached;
       }
       for (const choice of chunk.choices) {
         if (!this.isRecord(choice)) continue;
@@ -335,9 +380,13 @@ export class OmniRouteClient {
           reasoning += delta.reasoning;
           options.onDelta?.({ type: 'reasoning', delta: delta.reasoning });
         }
+        // Not straight through: a provider without native reasoning or function
+        // calling inlines both into `content` as markup, and everything here
+        // used to be classified as visible text. The splitter is stateful
+        // across deltas so a marker cut between chunks never reaches the
+        // transcript even momentarily. See ./channels.ts.
         if (typeof delta.content === 'string' && delta.content !== '') {
-          content += delta.content;
-          options.onDelta?.({ type: 'text', delta: delta.content });
+          for (const piece of channels.push(delta.content)) takePiece(piece);
         }
         if (Array.isArray(delta.tool_calls)) {
           for (const raw of delta.tool_calls) {
@@ -385,9 +434,17 @@ export class OmniRouteClient {
       return fallback;
     }
 
-    const toolCalls: ToolCallRequest[] = [...toolStreams.values()]
-      .filter((entry) => entry.id !== '' && entry.name !== '')
-      .map((entry) => ({ id: entry.id, type: 'function', function: { name: entry.name, arguments: entry.argsFragments.join('') } }));
+    // Whatever the splitter was still holding when the stream ended.
+    for (const piece of channels.end()) takePiece(piece);
+
+    const toolCalls: ToolCallRequest[] = [
+      ...[...toolStreams.values()]
+        .filter((entry) => entry.id !== '' && entry.name !== '')
+        .map((entry): ToolCallRequest => ({
+          id: entry.id, type: 'function', function: { name: entry.name, arguments: entry.argsFragments.join('') },
+        })),
+      ...inlineToolCalls,
+    ];
     // The trailer names the provider and model that finished the stream, so it
     // supersedes the routing picture taken from the initial headers.
     this.updateMetrics(trailer);
@@ -412,26 +469,52 @@ export class OmniRouteClient {
     // OpenAI-compatible responses report the model that actually answered
     // (the combo may have routed anywhere); fall back to the requested id.
     const answered = typeof payload.model === 'string' && payload.model.trim() !== '' ? payload.model : model;
-    const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls.map((call: unknown) => this.asToolCall(call)).filter((call): call is ToolCallRequest => call !== null) : undefined;
+    const structured = Array.isArray(message.tool_calls) ? message.tool_calls.map((call: unknown) => this.asToolCall(call)).filter((call): call is ToolCallRequest => call !== null) : [];
+    // The same split as the streaming path: a non-streamed body from the same
+    // provider carries the same inlined markup.
+    const pieces = splitContent(typeof message.content === 'string' ? message.content : '');
+    const visible = pieces.filter((piece) => piece.kind === 'text').map((piece) => piece.text).join('');
+    const thought = pieces.filter((piece) => piece.kind === 'reasoning').map((piece) => piece.text).join('');
+    const inlined = pieces
+      .filter((piece): piece is Extract<typeof piece, { kind: 'tool' }> => piece.kind === 'tool')
+      .map((piece, index) => parseInlineToolCall(piece.raw, index + 1))
+      .filter((call): call is NonNullable<typeof call> => call !== null)
+      .map((call): ToolCallRequest => ({ id: call.id, type: 'function', function: { name: call.name, arguments: call.arguments } }));
+    const toolCalls = [...structured, ...inlined];
     this.recordCompletion(response.headers, usage ? {
       inputTokens: this.number(usage.prompt_tokens),
       outputTokens: this.number(usage.completion_tokens),
       totalTokens: this.number(usage.total_tokens),
     } : undefined);
     return {
-      content: typeof message.content === 'string' ? message.content : '',
+      content: visible,
       model: answered,
       finishReason: typeof choice.finish_reason === 'string' ? choice.finish_reason : 'stop',
-      reasoning: typeof message.reasoning === 'string' ? message.reasoning : undefined,
-      toolCalls,
+      reasoning: (typeof message.reasoning === 'string' ? message.reasoning : '') + thought || undefined,
+      toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
       usage: usage ? {
         inputTokens: this.number(usage.prompt_tokens),
         outputTokens: this.number(usage.completion_tokens),
         totalTokens: this.number(usage.total_tokens),
+        cachedInputTokens: this.cachedInputTokens(usage),
       } : undefined,
       headers: response.headers,
       compression: this.compressionFrom(response.headers),
     };
+  }
+
+  /**
+   * The cached-prompt count a provider reports alongside its usage, if any.
+   *
+   * Absent and zero mean different things — "the provider said nothing" versus
+   * "the provider measured a miss" — so an absent field stays undefined rather
+   * than collapsing to 0, and no surface can turn silence into a 0% hit rate.
+   */
+  private cachedInputTokens(usage: Record<string, unknown>): number | undefined {
+    const details = usage.prompt_tokens_details;
+    if (!this.isRecord(details)) return undefined;
+    const cached = details.cached_tokens;
+    return typeof cached === 'number' && Number.isFinite(cached) ? cached : undefined;
   }
 
   /**
@@ -542,8 +625,40 @@ export class OmniRouteClient {
   }
 
   private async safeBody(response: Response): Promise<string> {
-    const body = await response.text();
-    return body.slice(0, 500).replace(this.apiKey, '[REDACTED]');
+    const body = this.readableError(await response.text());
+    // Redact before clipping: a key straddling the 500th character would
+    // otherwise survive in half. And `''.replace` matches at position zero, so
+    // redacting against an unset key prefixed every error body in the product
+    // with the word [REDACTED].
+    const safe = this.apiKey === '' ? body : body.split(this.apiKey).join('[REDACTED]');
+    return safe.slice(0, 500);
+  }
+
+  /**
+   * The human half of an error body.
+   *
+   * A gateway answers with JSON at least as often as with text, and
+   * `{"error":{"message":"upstream refused"}}` printed raw asks the reader to
+   * parse JSON by eye to reach the one sentence that was written for them.
+   * Anything that is not recognisably an error envelope is returned untouched
+   * — better a raw body than a body this guessed wrong about.
+   */
+  private readableError(body: string): string {
+    const trimmed = body.trim();
+    if (!trimmed.startsWith('{')) return body;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return body;
+    }
+    if (!this.isRecord(parsed)) return body;
+    const error = this.isRecord(parsed.error) ? parsed.error : parsed;
+    for (const key of ['message', 'error', 'detail', 'error_description']) {
+      const value = error[key];
+      if (typeof value === 'string' && value.trim() !== '') return value.trim();
+    }
+    return body;
   }
 
   /** Parse `X-OmniRoute-Decision: strategy=auto; provider=openai; latency_ms=812`. */

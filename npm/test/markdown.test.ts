@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { renderMarkdown, type MarkdownSegment } from '../src/ui/markdown.js';
+import { renderMarkdown, type MarkdownSegment } from '../src/tui/format/markdown.js';
 
 const textOf = (lines: MarkdownSegment[][]): string => lines.map((line) => line.map((s) => s.text).join('')).join('\n');
 
@@ -56,15 +56,22 @@ test('ends a paragraph at a horizontal rule line', () => {
   assert.deepEqual(textOf(out), 'some text\n' + '─'.repeat(40));
 });
 
-test('renders fenced code blocks verbatim without word wrap', () => {
+test('renders fenced code blocks verbatim, behind a rule, without word wrap', () => {
   const out = renderMarkdown('```\nconst x = 1;\n```', 40);
-  assert.deepEqual(textOf(out), 'const x = 1;');
-  assert.ok(out[0]?.every((s) => s.color === 'cyan'));
+  // The rule marks the block as machine text; the code itself is unchanged.
+  assert.deepEqual(textOf(out), '\u2502 const x = 1;');
+  assert.equal(out[0]?.[0]?.dim, true, 'the rule is secondary to the code beside it');
+  assert.ok(out[0]?.slice(1).every((s) => s.color === 'cyan'), 'every code segment is still code-coloured');
+});
+
+test('a fenced block degrades to an ASCII rule on a terminal that cannot draw one', () => {
+  const out = renderMarkdown('```\nconst x = 1;\n```', 40, { ascii: true });
+  assert.deepEqual(textOf(out), '| const x = 1;');
 });
 
 test('treats unclosed fences as code to the end', () => {
   const out = renderMarkdown('```\nconst x = 1;', 40);
-  assert.deepEqual(textOf(out), 'const x = 1;');
+  assert.deepEqual(textOf(out), '\u2502 const x = 1;');
 });
 
 test('ignores plain asterisks that are not emphasis', () => {
@@ -143,4 +150,38 @@ test('keeps a hyphen without a following space as prose', () => {
 test('clamps deep ragged indentation to a flat depth', () => {
   const out = renderMarkdown('        - deep\n  - shallow', 40);
   assert.deepEqual(textOf(out), '    ▪ deep\n  ◦ shallow');
+});
+
+test('a styled token and the punctuation after it stay one word', () => {
+  // `x.go`: used to render as "x.go :" — every inline code span, link and bold
+  // run followed by a comma or colon gained a space it never had.
+  const rows = renderMarkdown('The race is in `gateway/fallback.go`: the retry loop.', 60);
+  const text = rows.map((row) => row.map((segment) => segment.text).join('')).join('\n');
+  assert.match(text, /gateway\/fallback\.go: the retry loop\./);
+  assert.ok(!text.includes('.go :'), text);
+});
+
+test('a glued piece keeps its own styling', () => {
+  const rows = renderMarkdown('see `code`, then more', 60);
+  const flat = rows[0] ?? [];
+  const code = flat.find((segment) => segment.text === 'code');
+  assert.ok(code?.color !== undefined, 'the code span is still styled');
+  assert.equal(flat.map((segment) => segment.text).join(''), 'see code, then more');
+});
+
+test('paragraph breaks survive, collapsed to one blank row', () => {
+  const rows = renderMarkdown('One.\n\n\n\nTwo.\n\nThree.', 60);
+  assert.deepEqual(rows.map((row) => row.map((s) => s.text).join('')), ['One.', '', 'Two.', '', 'Three.']);
+});
+
+test('a reply never opens or closes on a blank row', () => {
+  const rows = renderMarkdown('\n\nOnly this.\n\n\n', 60);
+  assert.deepEqual(rows.map((row) => row.map((s) => s.text).join('')), ['Only this.']);
+});
+
+test('an ASCII terminal gets bullets and rules it can actually draw', () => {
+  const rows = renderMarkdown('- one\n- two\n\n---', 40, { ascii: true });
+  const text = rows.map((row) => row.map((s) => s.text).join('')).join('\n');
+  assert.ok(!/[^\x20-\x7e\n]/.test(text), `non-ASCII survived: ${JSON.stringify(text)}`);
+  assert.match(text, /^- one$/m);
 });

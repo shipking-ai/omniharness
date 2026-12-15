@@ -4,8 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import { test } from 'node:test';
-import { createMastraEngine, type HarnessEvent } from '../src/agent/agentLoop.js';
-import { listenOnFreePort } from './localserver.js';
+import { createMastraEngine, type HarnessEvent } from '../src/agent/mastraEngine.js';
 
 interface ResponseEnvelope { choices?: Array<{ finish_reason?: string; message?: Record<string, unknown> }> }
 
@@ -25,7 +24,7 @@ function toSSE(payload: ResponseEnvelope): string {
   return chunks.join('\n');
 }
 
-async function chatServer(handler: (body: { model: string; messages: unknown[] }) => unknown) {
+function chatServer(handler: (body: { model: string; messages: unknown[] }) => unknown) {
   const calls: Array<{ model: string; messages: unknown[]; tools: unknown }> = [];
   const instance = http.createServer(async (req, res) => {
     const chunks: Buffer[] = [];
@@ -36,8 +35,10 @@ async function chatServer(handler: (body: { model: string; messages: unknown[] }
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     res.end(toSSE(payload));
   });
-  const port = await listenOnFreePort(instance);
-  return { calls, url: `http://localhost:${port}`, close: () => instance.close() };
+  instance.listen(0);
+  const address = instance.address();
+  if (!address || typeof address === 'string') throw new Error('server did not bind');
+  return { calls, url: `http://localhost:${address.port}`, close: () => instance.close() };
 }
 
 test('run() sends tools, executes a tool call, threads the result back, and emits events', async () => {
@@ -53,7 +54,7 @@ test('run() sends tools, executes a tool call, threads the result back, and emit
     },
     { choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'the file says hello world' } }] },
   ];
-  const live = await chatServer(() => responses.shift());
+  const live = chatServer(() => responses.shift());
   try {
     const engine = await createMastraEngine({ workspaceRoot: workspace, endpoint: live.url, mode: 'build' });
     engine.subscribe((event) => emitted.push(event));
@@ -87,7 +88,7 @@ test('run() sends tools, executes a tool call, threads the result back, and emit
 });
 
 test('mode shapes the system prompt', async () => {
-  const live = await chatServer(() => ({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'ok' } }] }));
+  const live = chatServer(() => ({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'ok' } }] }));
   try {
     const engine = await createMastraEngine({ workspaceRoot: os.tmpdir(), endpoint: live.url, mode: 'plan' });
     await engine.run('hi');
@@ -102,7 +103,7 @@ test('unknown tool is surfaced as an error result, not a crash', async () => {
     { choices: [{ finish_reason: 'tool_calls', message: { role: 'assistant', content: '', tool_calls: [{ id: 'call_x', type: 'function', function: { name: 'does_not_exist', arguments: '{}' } }] } }] },
     { choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'done' } }] },
   ];
-  const live = await chatServer(() => responses.shift() ?? { choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'done' } }] });
+  const live = chatServer(() => responses.shift() ?? { choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'done' } }] });
   try {
     const engine = await createMastraEngine({ workspaceRoot: os.tmpdir(), endpoint: live.url });
     const result = await engine.run('use a mystery tool');
@@ -111,7 +112,7 @@ test('unknown tool is surfaced as an error result, not a crash', async () => {
 });
 
 test('tool loop is capped to avoid runaway turns', async () => {
-  const live = await chatServer(() => ({ choices: [{ finish_reason: 'tool_calls', message: { role: 'assistant', content: '', tool_calls: [{ id: 'call_loop', type: 'function', function: { name: 'read_file', arguments: JSON.stringify({ path: 'a' }) } }] } }] }));
+  const live = chatServer(() => ({ choices: [{ finish_reason: 'tool_calls', message: { role: 'assistant', content: '', tool_calls: [{ id: 'call_loop', type: 'function', function: { name: 'read_file', arguments: JSON.stringify({ path: 'a' }) } }] } }] }));
   try {
     const engine = await createMastraEngine({ workspaceRoot: os.tmpdir(), endpoint: live.url });
     const result = await engine.run('loop forever');
@@ -157,8 +158,10 @@ test('a management token exposes OmniRoute MCP tools to the agent', async () => 
     res.end(toSSE(payload));
   });
   const toolLists: Array<Array<{ function: { name: string } }>> = [];
-  const port = await listenOnFreePort(instance);
-  const url = `http://localhost:${port}`;
+  instance.listen(0);
+  const address = instance.address();
+  if (!address || typeof address === 'string') throw new Error('server did not bind');
+  const url = `http://localhost:${address.port}`;
   const close = () => instance.close();
 
   try {
@@ -176,7 +179,7 @@ test('a management token exposes OmniRoute MCP tools to the agent', async () => 
 });
 
 test('without a management token no MCP tools are exposed', async () => {
-  const live = await chatServer(() => ({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'ok' } }] }));
+  const live = chatServer(() => ({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'ok' } }] }));
   try {
     const engine = await createMastraEngine({ workspaceRoot: os.tmpdir(), endpoint: live.url });
     assert.deepEqual(engine.mcpTools, []);

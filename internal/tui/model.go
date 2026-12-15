@@ -210,6 +210,10 @@ type Model struct {
 	// line, or -1 when there is none yet. The same row is the live spinner
 	// while working and the past-tense summary when the turn ends.
 	turnRouteIdx int
+	// turnAnswerIdx is the 1-based index in conversation of this turn's answer,
+	// or 0 when there is none yet. The completion event and the finished task
+	// both carry the answer; this keeps the second copy from being appended.
+	turnAnswerIdx int
 	// work is the spinner word and its past-tense partner for this turn. It
 	// is picked at random once per turn, so ticks only animate the glyph and
 	// clock.
@@ -613,6 +617,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.modelStatID = map[string]int{}
 		m.turnStart = time.Now()
 		m.turnRouteIdx = -1
+		m.turnAnswerIdx = 0
 		m.turnTokensIn = 0
 		m.turnTokensOut = 0
 		m.liveWorking = false
@@ -1123,6 +1128,7 @@ func (m *Model) applyEvent(e event.Event) {
 		m.chat(chatUser, truncate(d.Prompt, 500))
 		m.turnStart = time.Now()
 		m.turnRouteIdx = -1
+		m.turnAnswerIdx = 0
 		m.turnTokensIn = 0
 		m.turnTokensOut = 0
 		m.work = pickWorkWord()
@@ -1331,27 +1337,25 @@ func (m *Model) addAnswer(text string) {
 	if text == "" {
 		return
 	}
-	for i := len(m.conversation) - 1; i >= 0; i-- {
-		c := m.conversation[i]
-		if c.Kind == chatUser {
-			break
-		}
-		if c.Kind != chatResult {
-			continue
-		}
-		old := strings.TrimSpace(c.Text)
-		if old == text {
+	if m.turnAnswerIdx > 0 && m.turnAnswerIdx-1 < len(m.conversation) {
+		i := m.turnAnswerIdx - 1
+		c := &m.conversation[i]
+		if c.Kind == chatResult {
+			old := strings.TrimSpace(c.Text)
+			if old == text {
+				return
+			}
+			// A completion event can arrive with a shortened summary that ends in
+			// an ellipsis. The full task result must replace it, not be ignored.
+			prefix := strings.TrimSuffix(old, "…")
+			if len(text) >= len(old) && (strings.HasPrefix(text, old) || strings.HasPrefix(text, prefix)) {
+				c.Text = text
+			}
 			return
 		}
-		// A completion event can arrive with a shortened summary that ends in
-		// an ellipsis. The full task result must replace it, not be ignored.
-		prefix := strings.TrimSuffix(old, "…")
-		if len(text) >= len(old) && (strings.HasPrefix(text, old) || strings.HasPrefix(text, prefix)) {
-			m.conversation[i].Text = text
-		}
-		return
 	}
 	m.chat(chatResult, text)
+	m.turnAnswerIdx = len(m.conversation)
 }
 
 // setTurnRoute keeps at most one route line for the current turn: it updates
@@ -1363,6 +1367,9 @@ func (m *Model) setTurnRoute(text string, working bool) {
 	if text == "" {
 		if has {
 			m.conversation = append(m.conversation[:m.turnRouteIdx], m.conversation[m.turnRouteIdx+1:]...)
+			if m.turnAnswerIdx-1 > m.turnRouteIdx {
+				m.turnAnswerIdx--
+			}
 			m.turnRouteIdx = -1
 		}
 		return
@@ -1379,6 +1386,9 @@ func (m *Model) setTurnRoute(text string, working bool) {
 	m.conversation = append(m.conversation, chatLine{})
 	copy(m.conversation[at+1:], m.conversation[at:])
 	m.conversation[at] = chatLine{Kind: chatRoute, Text: text, Working: working}
+	if m.turnAnswerIdx-1 >= at {
+		m.turnAnswerIdx++
+	}
 	m.turnRouteIdx = at
 }
 
@@ -1551,6 +1561,16 @@ func (m *Model) hasCollapsibleTools() bool {
 // gateway named, the token counts in readable form and a cost only when one
 // was measured. A "$0.0000" for an unpriced reply reads as "this call was
 // free".
+// modelReplyLine describes one model reply. A cost of zero is left out: the
+// store sums an unreported cost as zero, and "$0.0000" reads as "free".
+func modelReplyLine(d event.ModelRespondedData) string {
+	line := fmt.Sprintf("model reply %s (%d+%d tok", d.Model, d.TokensIn, d.TokensOut)
+	if d.CostUSD > 0 {
+		line += fmt.Sprintf(", $%.4f", d.CostUSD)
+	}
+	return line + ")"
+}
+
 func replyLine(d event.ModelRespondedData) string {
 	line := "model reply " + d.Model
 	if d.Provider != "" {
@@ -1600,6 +1620,12 @@ func (m *Model) appendLine(l chatLine) {
 			m.turnRouteIdx -= cut
 			if m.turnRouteIdx < 0 {
 				m.turnRouteIdx = -1
+			}
+		}
+		if m.turnAnswerIdx > 0 {
+			m.turnAnswerIdx -= cut
+			if m.turnAnswerIdx < 1 {
+				m.turnAnswerIdx = 0
 			}
 		}
 	}

@@ -2,6 +2,14 @@
 
 Branch: `improve/ux-ui` → `main`
 
+> **Merged `main` on 2026-12-15.** `main` moved to 2.0.0 (PR #133 and the 2.0
+> TUI/desktop work). The merge keeps main's 2.0 npm TUI, web UI, doctor and
+> release scripts, and adds this branch's Go setup/usage/doctor --fix, model
+> picker, Go TUI polish and version checks. Conflicts in `npm/` and the web UI
+> were resolved in favour of main's newer 2.0 implementation. The Go version is
+> aligned to **2.0.0**, not 0.1.4, so `internal/version`, `npm/package.json` and
+> the docs agree.
+
 ## What was wrong
 
 Three states were said in three places at once and disagreed. An approval was a
@@ -85,8 +93,10 @@ did not keep.
   still be loopback. The only change in that file is where the config is loaded,
   so the approval broker can read the file an edit would replace. No route was
   added or removed.
-- No published version was changed or retagged. The release script writes the
-  next one from `internal/version.Version`.
+- No published version was retagged. The branch aligns with main's 2.0.0:
+  `internal/version.Version` and `npm/package.json` both say `2.0.0`, and
+  `scripts/check-versions.sh` enforces that. The release script writes the next
+  one from `internal/version.Version`.
 
 ## How to try it
 
@@ -106,18 +116,17 @@ cd npm && npm run dev         # the npm terminal UI
 
 ## Gate
 
-Latest gate after `97532f9`:
+Latest gate after merging main (2.0.0):
 
 - `gofmt -l ./cmd ./internal` — clean
 - `go vet ./...` — pass
-- `go test ./...` — 29 packages pass
-- `scripts/check-versions.sh` — pass (`go`, npm and docs all say `0.1.4`)
+- `go test ./...` — 32 packages pass
+- `scripts/check-versions.sh` — pass (`go`, npm and docs all say `2.0.0`)
 - `npm run typecheck` — pass, both configs
-- `npm test` — 328 / 328 pass
+- `npm test` — 488 / 488 pass (Node 24.18.0)
 
-Earlier npm runs are recorded below. Three runs in a row on an idle machine,
-after every test-only fix, gave **328 / 0**, **328 / 0** and **328 / 0** (8.5 s,
-9.4 s, 8.9 s).
+The earlier 0.1.4 branch gate (before the main merge) was: 29 Go packages,
+328 / 328 npm tests. That tree has been superseded by main's 2.0 npm suite.
 
 The earlier runs on the same branch ran beside a video transcode with about
 seven cores busy. Those runs gave 320 / 8, 320 / 8, 316 / 12 and 319 / 9.
@@ -141,7 +150,9 @@ MOTI ran build `97532f9` on InRAM and the checklist passed:
 - `doctor --fix` writing a combo was tested against a dead endpoint; the live
   catalog branch was not exercised.
 - A full live `omniharness run` task was not part of the InRAM checklist.
-- Node here is v26.8.2. CI pins Node 24.
+- The npm gate ran on Node 24.18.0, matching CI. The default Node on this
+  machine is v26.8.2; Freebuff's `NODE_OPTIONS` preload must be unset for local
+  engine tests, which bind loopback stub servers.
 
 ## Checklist
 

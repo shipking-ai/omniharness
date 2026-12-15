@@ -4,8 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import { test } from 'node:test';
-import { createMastraEngine } from '../src/agent/agentLoop.js';
-import { listenOnFreePort } from './localserver.js';
+import { createMastraEngine } from '../src/agent/mastraEngine.js';
 
 function toSSE(payload: { message?: { role?: string; content?: string; tool_calls?: unknown }; finish_reason?: string }): string {
   const toolCalls = Array.isArray(payload.message?.tool_calls) ? payload.message.tool_calls : undefined;
@@ -18,7 +17,7 @@ function toSSE(payload: { message?: { role?: string; content?: string; tool_call
   return chunks.join('\n');
 }
 
-async function chatServer() {
+function chatServer() {
   const calls: Array<{ model: string; messages: Array<{ role: string; content: string }> }> = [];
   const instance = http.createServer(async (req, res) => {
     const chunks: Buffer[] = [];
@@ -28,13 +27,15 @@ async function chatServer() {
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     res.end(toSSE({ finish_reason: 'stop', message: { role: 'assistant', content: 'ok' } }));
   });
-  const port = await listenOnFreePort(instance);
-  return { calls, url: `http://localhost:${port}`, close: () => instance.close() };
+  instance.listen(0);
+  const address = instance.address();
+  if (!address || typeof address === 'string') throw new Error('server did not bind');
+  return { calls, url: `http://localhost:${address.port}`, close: () => instance.close() };
 }
 
 test('a new engine resumes prior transcript sent to the wire and persisted', async () => {
   const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'oh-resume-'));
-  const live = await chatServer();
+  const live = chatServer();
   try {
     const first = await createMastraEngine({ workspaceRoot: workspace, endpoint: live.url });
     await first.run('remember the limes');
@@ -58,9 +59,11 @@ test('cancel() aborts an in-flight run and reports a cancelled status', async ()
   const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'oh-cancel-'));
   // Server accepts the request but never responds, so the run stays in flight.
   const instance = http.createServer(() => { /* never respond */ });
-  const port = await listenOnFreePort(instance);
+  instance.listen(0);
+  const address = instance.address();
+  if (!address || typeof address === 'string') throw new Error('no bind');
   try {
-    const engine = await createMastraEngine({ workspaceRoot: workspace, endpoint: `http://localhost:${port}` });
+    const engine = await createMastraEngine({ workspaceRoot: workspace, endpoint: `http://localhost:${address.port}` });
     const runPromise = engine.run('long task');
     await new Promise((resolve) => setTimeout(resolve, 50));
     engine.cancel();
@@ -76,7 +79,7 @@ test('cancel() aborts an in-flight run and reports a cancelled status', async ()
 
 test('clearHistory() empties the transcript and resets the persisted session', async () => {
   const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'oh-clear-'));
-  const live = await chatServer();
+  const live = chatServer();
   try {
     const engine = await createMastraEngine({ workspaceRoot: workspace, endpoint: live.url });
     await engine.run('build the thing');

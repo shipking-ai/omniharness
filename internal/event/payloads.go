@@ -234,19 +234,30 @@ func (*ModelDeltaData) EventType() Type { return ModelDelta }
 // ModelRespondedData accompanies ModelResponded.
 type ModelRespondedData struct {
 	Provider string `json:"provider,omitempty"`
-	Model    string `json:"model"`
-	TaskID   string `json:"taskId,omitempty"`
-	AgentID  string `json:"agentId,omitempty"`
+	// Model is the ref that was requested, which may be a routing alias.
+	Model string `json:"model"`
+	// ResolvedModel is the model the gateway actually used. For a direct ref
+	// the two are the same; for an alias like "auto/best-coding" this is the
+	// only place the real model appears, and it is what a reader wants to see.
+	// Empty when the gateway did not say.
+	ResolvedModel string `json:"resolvedModel,omitempty"`
+	TaskID        string `json:"taskId,omitempty"`
+	AgentID       string `json:"agentId,omitempty"`
 	// Strategy is the routing strategy the gateway applied, from
 	// X-OmniRoute-Decision (`strategy=auto`). Empty when it named none.
 	Strategy string `json:"strategy,omitempty"`
 	// Attempts is how many upstream attempts the gateway needed, from
 	// X-OmniRoute-Fallback-Attempts. Zero means it did not say.
-	Attempts  int           `json:"attempts,omitempty"`
-	TokensIn  int64         `json:"tokensIn"`
-	TokensOut int64         `json:"tokensOut"`
-	CostUSD   float64       `json:"costUsd"`
-	Latency   time.Duration `json:"latency"`
+	Attempts  int   `json:"attempts,omitempty"`
+	TokensIn  int64 `json:"tokensIn"`
+	TokensOut int64 `json:"tokensOut"`
+	// CachedIn is the part of TokensIn the provider served from its prompt
+	// cache. Reported, never estimated: a provider that does not say leaves
+	// this zero, and zero means "not reported" rather than "measured miss" —
+	// so no surface may render it as a 0% hit rate.
+	CachedIn int64         `json:"cachedIn,omitempty"`
+	CostUSD  float64       `json:"costUsd"`
+	Latency  time.Duration `json:"latency"`
 }
 
 func (*ModelRespondedData) EventType() Type { return ModelResponded }

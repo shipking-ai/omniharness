@@ -13,9 +13,8 @@ import {
   renderCommandBody,
 } from '../src/plugins.js';
 import { skillKind } from '../src/skills.js';
-import { createMastraEngine } from '../src/agent/agentLoop.js';
+import { createMastraEngine } from '../src/agent/mastraEngine.js';
 import http from 'node:http';
-import { listenOnFreePort } from './localserver.js';
 
 function toSSE(payload: Record<string, unknown>): string {
   const message = (payload.message as Record<string, unknown> | undefined) ?? {};
@@ -31,7 +30,7 @@ function toSSE(payload: Record<string, unknown>): string {
 
 type WireBody = { model: string; messages: Array<{ role: string; content: string }>; tools: unknown };
 
-async function server(handler: () => unknown) {
+function server(handler: () => unknown) {
   const calls: WireBody[] = [];
   const instance = http.createServer(async (req, res) => {
     const chunks: Buffer[] = [];
@@ -40,8 +39,10 @@ async function server(handler: () => unknown) {
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     res.end(toSSE(handler() as Record<string, unknown>));
   });
-  const port = await listenOnFreePort(instance);
-  return { calls, url: `http://localhost:${port}`, close: () => instance.close() };
+  instance.listen(0);
+  const address = instance.address();
+  if (!address || typeof address === 'string') throw new Error('server did not bind');
+  return { calls, url: `http://localhost:${address.port}`, close: () => instance.close() };
 }
 
 /** Write a plugin in the on-disk layout the format actually uses. */
@@ -255,7 +256,7 @@ test('the engine offers a plugin command to the model and returns its prompt', a
       ] } },
       { finish_reason: 'stop', message: { role: 'assistant', content: 'reviewed' } },
     ];
-    const live = await server(() => responses.shift());
+    const live = server(() => responses.shift());
     try {
       const engine = await createMastraEngine({ workspaceRoot: base, endpoint: live.url });
 

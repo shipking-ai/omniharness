@@ -9,91 +9,135 @@ import (
 	"testing"
 )
 
-// The browser UI is compiled into the binary. If an asset ever stopped being
-// served, `omniharness serve` would answer its own page with a 404 and the only
-// sign would be a blank window.
-func TestWebUIServesEveryEmbeddedAsset(t *testing.T) {
-	handler := webUIHandler()
-	for path, want := range webUIRoutes {
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+func TestEveryWebUIRouteResolvesToAnEmbeddedFile(t *testing.T) {
+	srv := httptest.NewServer(webUIHandler())
+	defer srv.Close()
 
-		if rec.Code != http.StatusOK {
-			t.Fatalf("GET %s = %d, want 200", path, rec.Code)
-		}
-		if got := rec.Header().Get("Content-Type"); got != want.contentType {
-			t.Errorf("GET %s content-type = %q, want %q", path, got, want.contentType)
-		}
-		if rec.Body.Len() == 0 {
-			t.Errorf("GET %s served an empty body", path)
-		}
-		if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
-			t.Errorf("GET %s is missing nosniff", path)
-		}
-	}
-}
-
-// A typo'd API path must not come back 200 with a page in it: a client parses
-// that as JSON and reports a confusing error far from the cause.
-func TestWebUIUnknownPathIs404WithNoPage(t *testing.T) {
-	handler := webUIHandler()
-	for _, path := range []string{"/nope", "/v1/tasks/typo", "/app.js.bak", "/../go.mod"} {
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
-
-		if rec.Code != http.StatusNotFound {
-			t.Errorf("GET %s = %d, want 404", path, rec.Code)
-		}
-		if body := rec.Body.String(); strings.Contains(strings.ToLower(body), "<!doctype") {
-			t.Errorf("GET %s answered with the page:\n%s", path, body)
-		}
-	}
-}
-
-// The promise the whole embed exists for: the UI works with no network of its
-// own. One CDN tag would quietly break that for everybody who runs this on a
-// machine that is not online.
-func TestWebUIAssetsReferenceNoExternalURL(t *testing.T) {
-	// Anything that would make the browser fetch from somewhere else: http(s),
-	// protocol-relative URLs, and imports or scripts with an absolute origin.
-	external := regexp.MustCompile(`(?i)https?://|//[a-z0-9-]+\.[a-z]{2,}/|@import\s+url\("?https?:|<(?:script|link|img|iframe)[^>]*(?:src|href)\s*=\s*["'](?:https?:)?//`)
-	for _, name := range []string{"webui/index.html", "webui/app.js"} {
-		body, err := webUI.ReadFile(name)
+	for path, file := range webUIRoutes {
+		resp, err := http.Get(srv.URL + path)
 		if err != nil {
-			t.Fatalf("read %s: %v", name, err)
+			t.Fatalf("GET %s: %v", path, err)
 		}
-		if match := external.Find(body); match != nil {
-			t.Errorf("%s references an external URL: %q", name, match)
+		body := make([]byte, 64)
+		n, _ := resp.Body.Read(body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("GET %s served %s: %d, want 200 — the embed directive and the route table disagree",
+				path, file.path, resp.StatusCode)
+			continue
 		}
-	}
-}
-
-// The page has to carry the shared vocabulary, or it has drifted from the
-// terminal UI without anyone noticing. docs/ux-states.md is the source.
-func TestWebUIShowsTheSharedStateWords(t *testing.T) {
-	body, err := webUI.ReadFile("webui/app.js")
-	if err != nil {
-		t.Fatalf("read app.js: %v", err)
-	}
-	for _, word := range []string{
-		"ready", "thinking", "tool running", "waiting for approval",
-		"verifying", "repairing", "done", "failed", "cancelled",
-	} {
-		if !strings.Contains(string(body), word) {
-			t.Errorf("the web UI never mentions the %q state", word)
+		if n == 0 {
+			t.Errorf("GET %s served %s empty", path, file.path)
+		}
+		if got := resp.Header.Get("Content-Type"); got != file.contentType {
+			t.Errorf("GET %s served Content-Type %q, want %q", path, got, file.contentType)
 		}
 	}
 }
 
-// GET / and HEAD must not disagree about what exists.
-func TestWebUIHeadServesTheHeadersWithoutABody(t *testing.T) {
-	handler := webUIHandler()
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodHead, "/", nil))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("HEAD / = %d, want 200", rec.Code)
+// assetRef finds the local files a page pulls in: <script src>, <link href>.
+// Absolute URLs are not matched because there are none — every asset comes
+// from the binary, which is the property this test is really protecting.
+var assetRef = regexp.MustCompile(`(?:src|href)="(/[^"]+)"`)
+
+// TestEveryAssetAPageReferencesIsRouted is the one that catches a broken UI.
+//
+// A missing script tag route does not fail loudly: the page loads, the browser
+// fetches /desktop.js, gets the handler's 404, and the surface is a static
+// shell with no behaviour at all. Nothing in a Go test suite would otherwise
+// notice, because the Go side is perfectly happy.
+func TestEveryAssetAPageReferencesIsRouted(t *testing.T) {
+	pages := []string{"webui/index.html", "webui/desktop.html"}
+	for _, page := range pages {
+		raw, err := webUI.ReadFile(page)
+		if err != nil {
+			t.Fatalf("read %s: %v", page, err)
+		}
+		matches := assetRef.FindAllStringSubmatch(string(raw), -1)
+		if len(matches) == 0 {
+			t.Errorf("%s references no assets at all; either the page lost its scripts or this test's pattern is wrong", page)
+		}
+		for _, m := range matches {
+			ref := m[1]
+			if _, ok := webUIRoutes[ref]; !ok {
+				t.Errorf("%s references %s, which webUIRoutes does not serve; "+
+					"the page would load and then silently do nothing", page, ref)
+			}
+		}
 	}
-	if body, _ := io.ReadAll(rec.Body); len(body) != 0 {
-		t.Errorf("HEAD / returned %d bytes of body", len(body))
+}
+
+// The two surfaces must stay two surfaces: / is the web view and /desktop is
+// the shell, and serving one where the other belongs is the failure mode of a
+// route table edited by hand.
+func TestTheTwoSurfacesAreDistinct(t *testing.T) {
+	srv := httptest.NewServer(webUIHandler())
+	defer srv.Close()
+
+	get := func(path string) string {
+		resp, err := http.Get(srv.URL + path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		return string(body)
+	}
+
+	web, desktop := get("/"), get("/desktop")
+	if web == desktop {
+		t.Fatal("/ and /desktop serve the same document; the desktop window would open the web view")
+	}
+	if !strings.Contains(desktop, "/desktop.js") {
+		t.Error("/desktop does not load desktop.js")
+	}
+	if !strings.Contains(web, "/app.js") {
+		t.Error("/ does not load app.js")
+	}
+	for _, page := range []string{web, desktop} {
+		if !strings.Contains(page, "/core.js") {
+			t.Error("a surface does not load core.js; it would have its own copy of the client")
+		}
+	}
+}
+
+// A flex column shrinks its children by default. The session rail is a flex
+// column holding one button per session, and without flex:none each row was
+// compressed below the height of its own text once the list outgrew the rail —
+// the labels overlapped into an unreadable smear instead of the list
+// scrolling. It looked like a rendering glitch and it was a one-word CSS bug.
+//
+// Asserted on the stylesheet because there is no DOM to measure here; the
+// point is that the declaration cannot be dropped again without a test saying
+// so.
+func TestScrollingListsDoNotShrinkTheirRows(t *testing.T) {
+	// Each entry is a rule that must carry flex:none, on each page that has it.
+	shrinkable := []string{".session{", ".new-run{", ".rail-label{", ".rail-foot{"}
+
+	for _, page := range []string{"webui/index.html", "webui/desktop.html"} {
+		raw, err := webUI.ReadFile(page)
+		if err != nil {
+			t.Fatalf("read %s: %v", page, err)
+		}
+		css := string(raw)
+		for _, rule := range shrinkable {
+			at := strings.Index(css, rule)
+			if at < 0 {
+				t.Errorf("%s has no %s rule; this test is checking a selector that no longer exists", page, rule)
+				continue
+			}
+			end := strings.Index(css[at:], "}")
+			if end < 0 {
+				t.Errorf("%s: %s rule is never closed", page, rule)
+				continue
+			}
+			if !strings.Contains(css[at:at+end], "flex:none") {
+				t.Errorf("%s: %s is a child of a flex column and does not set flex:none; "+
+					"it will be squashed below its content height when the rail overflows", page, rule)
+			}
+		}
 	}
 }

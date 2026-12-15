@@ -4,14 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import { test } from 'node:test';
-import { asStdin, asStdout } from './streams.js';
-import { listenOnFreePort } from './localserver.js';
-import { PassThrough, Writable } from 'node:stream';
-import React from 'react';
-import { render } from 'ink';
-import { createMastraEngine } from '../src/agent/agentLoop.js';
-import { TerminalInterface } from '../src/ui/terminalInterface.js';
-import type { MastraEngine } from '../src/agent/agentLoop.js';
+import { createMastraEngine } from '../src/agent/mastraEngine.js';
+import { mount } from './harness/tui.js';
+import type { MastraEngine } from '../src/agent/mastraEngine.js';
 import type { AgentMode } from '../src/types/index.js';
 
 // --- minimal SSE gateway -----------------------------------------------------
@@ -30,7 +25,7 @@ function toSSE(payload: Envelope): string {
   return out.join('\n');
 }
 
-async function chatServer(handler: (body: { messages: Array<{ role: string; content: unknown }> }) => Envelope) {
+function chatServer(handler: (body: { messages: Array<{ role: string; content: unknown }> }) => Envelope) {
   const calls: Array<{ messages: Array<{ role: string; content: string }> }> = [];
   const server = http.createServer(async (req, res) => {
     const raw: Buffer[] = [];
@@ -40,8 +35,10 @@ async function chatServer(handler: (body: { messages: Array<{ role: string; cont
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     res.end(toSSE(handler(body)));
   });
-  const port = await listenOnFreePort(server);
-  return { calls, url: `http://localhost:${port}`, close: () => server.close() };
+  server.listen(0);
+  const addr = server.address();
+  if (!addr || typeof addr === 'string') throw new Error('no bind');
+  return { calls, url: `http://localhost:${addr.port}`, close: () => server.close() };
 }
 
 // --- 1. each mode shapes the system frame ----------------------------------
@@ -55,7 +52,7 @@ const MODE_MARKERS: Array<[AgentMode, RegExp, boolean]> = [
 
 for (const [mode, marker, hasWorkLogic] of MODE_MARKERS) {
   test(`${mode} mode: system frame carries its own instructions`, async () => {
-    const live = await chatServer(() => ({ choices: [{ finish_reason: 'stop', message: { content: 'ok' } }] }));
+    const live = chatServer(() => ({ choices: [{ finish_reason: 'stop', message: { content: 'ok' } }] }));
     try {
       const engine = await createMastraEngine({ workspaceRoot: os.tmpdir(), endpoint: live.url, mode });
       await engine.run('hi');
@@ -67,6 +64,36 @@ for (const [mode, marker, hasWorkLogic] of MODE_MARKERS) {
     } finally { live.close(); }
   });
 }
+
+test('every mode is told it is a tool and not a chat partner', async () => {
+  // Without this the model answers "hi" the way a chat assistant does — a
+  // greeting, an offer of further help, an exclamation mark — and no amount of
+  // work on the interface around it makes that read as developer infrastructure.
+  for (const mode of ['plan', 'build', 'research', 'crazy'] as AgentMode[]) {
+    const live = chatServer(() => ({ choices: [{ finish_reason: 'stop', message: { content: 'ok' } }] }));
+    try {
+      const engine = await createMastraEngine({ workspaceRoot: os.tmpdir(), endpoint: live.url, mode });
+      await engine.run('hi');
+      const system = live.calls[0].messages[0].content;
+      assert.match(system, /VOICE/, `${mode} carries the voice rules`);
+      assert.match(system, /Never greet/, `${mode} forbids the greeting`);
+      assert.match(system, /No emoji/, `${mode} forbids emoji`);
+      assert.match(system, /Never list your own capabilities/, `${mode} forbids the capability list`);
+      assert.match(system, /What's on your mind/, `${mode} carries the worked counter-example`);
+      // Voice leads. Buried behind the work discipline it was the first thing
+      // the model dropped, and a harness that answers "hi" with a capability
+      // list is not a harness however good the terminal around it looks.
+      // "You are in PLAN mode" / "You are in CRAZY MODE" — the marker every
+      // mode shares, and the one thing the voice has to come before.
+      const modeAt = system.indexOf('You are in ');
+      assert.ok(modeAt > 0, `${mode} states its mode`);
+      assert.ok(
+        system.indexOf('VOICE') < modeAt,
+        `${mode} states the voice before the mode instructions`,
+      );
+    } finally { live.close(); }
+  }
+});
 
 // --- 2. approval gating differs: crazy auto-approves, the rest prompt -------
 
@@ -81,7 +108,7 @@ for (const mode of ['plan', 'build', 'research'] as AgentMode[]) {
   test(`${mode} mode: a high-risk tool goes through the approval gate`, async () => {
     const ws = await fs.mkdtemp(path.join(os.tmpdir(), `oh-mode-${mode}-`));
     const responses = writeThenStop('made.txt');
-    const live = await chatServer(() => responses.shift() ?? { choices: [{ finish_reason: 'stop', message: { content: 'ok' } }] });
+    const live = chatServer(() => responses.shift() ?? { choices: [{ finish_reason: 'stop', message: { content: 'ok' } }] });
     try {
       const engine = await createMastraEngine({ workspaceRoot: ws, endpoint: live.url, mode });
       let prompted = 0;
@@ -96,7 +123,7 @@ for (const mode of ['plan', 'build', 'research'] as AgentMode[]) {
 test('crazy mode: high-risk tools are auto-approved (handler never consulted)', async () => {
   const ws = await fs.mkdtemp(path.join(os.tmpdir(), 'oh-mode-crazy-'));
   const responses = writeThenStop('auto.txt');
-  const live = await chatServer(() => responses.shift() ?? { choices: [{ finish_reason: 'stop', message: { content: 'ok' } }] });
+  const live = chatServer(() => responses.shift() ?? { choices: [{ finish_reason: 'stop', message: { content: 'ok' } }] });
   try {
     const engine = await createMastraEngine({ workspaceRoot: ws, endpoint: live.url, mode: 'crazy' });
     let prompted = 0;
@@ -120,7 +147,7 @@ function writeThenRunThenStop(): Envelope[] {
 test('permissionMode "acceptEdits": file edits are waived, commands still prompt', async () => {
   const ws = await fs.mkdtemp(path.join(os.tmpdir(), 'oh-perm-edits-'));
   const responses = writeThenRunThenStop();
-  const live = await chatServer(() => responses.shift() ?? { choices: [{ finish_reason: 'stop', message: { content: 'ok' } }] });
+  const live = chatServer(() => responses.shift() ?? { choices: [{ finish_reason: 'stop', message: { content: 'ok' } }] });
   try {
     const engine = await createMastraEngine({ workspaceRoot: ws, endpoint: live.url, mode: 'build', permissionMode: 'acceptEdits', shellAllowed: true });
     const gated: string[] = [];
@@ -134,7 +161,7 @@ test('permissionMode "acceptEdits": file edits are waived, commands still prompt
 test('permissionMode "bypass": nothing hits the approval gate', async () => {
   const ws = await fs.mkdtemp(path.join(os.tmpdir(), 'oh-perm-bypass-'));
   const responses = writeThenRunThenStop();
-  const live = await chatServer(() => responses.shift() ?? { choices: [{ finish_reason: 'stop', message: { content: 'ok' } }] });
+  const live = chatServer(() => responses.shift() ?? { choices: [{ finish_reason: 'stop', message: { content: 'ok' } }] });
   try {
     const engine = await createMastraEngine({ workspaceRoot: ws, endpoint: live.url, mode: 'build', permissionMode: 'bypass', shellAllowed: true });
     let prompted = 0;
@@ -145,111 +172,94 @@ test('permissionMode "bypass": nothing hits the approval gate', async () => {
   } finally { live.close(); await fs.rm(ws, { recursive: true, force: true }); }
 });
 
-// --- 3. the swarm fan-out is crazy-only from the UI ------------------------
+// --- 3. the swarm fan-out is crazy-only, and the client decides when ------
+//
+// Fanning a plan out is a session decision, not a model one: the harness owns
+// how a worker behaves, the client owns whether to ask for several. These
+// checks pin that decision to crazy mode, so no other mode can silently start
+// spending three times as much.
 
-class FakeStdin extends PassThrough {
-  isTTY = true;
-  setRawMode(): void {}
-  ref(): void {}
-  unref(): void {}
-}
-class FakeStdout extends Writable {
-  columns = 100;
-  rows = 40;
-  output = '';
-  _write(chunk: Buffer | string, _e: BufferEncoding, cb: (err?: Error | null) => void): void { this.output += chunk.toString(); cb(); }
-}
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-const strip = (s: string): string => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\x1b[()][0-9A-Z]/g, '');
-
-function fakeEngine(mode: AgentMode, onRunSwarm: () => void): MastraEngine {
-  return {
-    client: { listCombos: async () => [], endpoint: 'omniroute', snapshotMetrics: () => ({ compression: { inputTokens: 0, compressedTokens: 0, ratio: 1, strategy: 'none', updatedAt: '' }, fallback: { attempts: 0 }, requestCount: 0 }) },
-    skills: [], mcpTools: [], tools: {},
-    state: {
-      taskStatus: 'idle', prompt: '', mode, permissionMode: 'ask', activeModel: 'test-model',
-      workspace: { root: '', indexedAt: null, files: [], contextLocked: false },
-      metrics: { compression: { inputTokens: 0, compressedTokens: 0, ratio: 1, strategy: 'none', updatedAt: '' }, fallback: { attempts: 0 }, requestCount: 0 },
-      messages: [], preview: null,
+for (const mode of ['plan', 'build', 'research'] as AgentMode[]) {
+  test(`${mode} mode: a multi-step plan does NOT fan out`, async () => {
+    const app = await mount({
+      mode,
       taskQueue: [
         { id: 'a', title: 'one', status: 'pending' },
         { id: 'b', title: 'two', status: 'pending' },
       ],
-    },
-    subscribe: () => () => {},
-    selectModel: async () => {},
-    setApprovalHandler: () => {},
-    run: async () => ({ content: 'planned', model: 'test-model' }),
-    runSwarm: async () => { onRunSwarm(); },
-    cancel: () => {},
-    clearHistory: async () => {},
-    stop: () => {},
-  } as unknown as MastraEngine;
-}
-
-for (const mode of ['plan', 'build', 'research'] as AgentMode[]) {
-  test(`${mode} mode: a multi-todo plan does NOT trigger the swarm`, async () => {
-    let swarmed = 0;
-    const engine = fakeEngine(mode, () => { swarmed += 1; });
-    const stdin = new FakeStdin();
-    const stdout = new FakeStdout();
-    const instance = render(React.createElement(TerminalInterface, { engine }), { stdin: asStdin(stdin), stdout: asStdout(stdout), stderr: asStdout(new FakeStdout()) });
-    await sleep(40);
-    stdin.write('do the work');
-    await sleep(40); stdin.write('\r');
-    await sleep(150);
-    assert.equal(swarmed, 0, `${mode} never fans out`);
-    instance.unmount();
+    });
+    await app.submit('do the work');
+    await app.settle(150);
+    assert.equal(app.calls.swarms, 0, `${mode} never fans out`);
+    app.unmount();
   });
 }
 
-test('crazy mode: a multi-todo plan triggers the swarm from the UI', async () => {
-  let swarmed = 0;
-  const engine = fakeEngine('crazy', () => { swarmed += 1; });
-  const stdin = new FakeStdin();
-  const stdout = new FakeStdout();
-  const instance = render(React.createElement(TerminalInterface, { engine }), { stdin: asStdin(stdin), stdout: asStdout(stdout), stderr: asStdout(new FakeStdout()) });
-  await sleep(40);
-  stdin.write('do the work');
-  await sleep(40); stdin.write('\r');
-  await sleep(200);
-  assert.equal(swarmed, 1, 'crazy fans out once the plan has 2+ pending todos');
-  instance.unmount();
+test('crazy mode: a multi-step plan fans out exactly once', async () => {
+  const app = await mount({
+    mode: 'crazy',
+    taskQueue: [
+      { id: 'a', title: 'one', status: 'pending' },
+      { id: 'b', title: 'two', status: 'pending' },
+    ],
+  });
+  await app.submit('do the work');
+  await app.settle(200);
+  assert.equal(app.calls.swarms, 1, 'crazy fans out once the plan has two or more pending steps');
+  app.unmount();
 });
 
-// --- 4. Ctrl+E cycles every mode in the UI --------------------------------
-
-test('Ctrl+E cycles the visible mode plan → build → research → crazy → plan', async () => {
-  const engine = fakeEngine('plan', () => {});
-  (engine.state as unknown as { taskQueue: readonly unknown[] }).taskQueue = [];
-  const stdin = new FakeStdin();
-  const stdout = new FakeStdout();
-  const instance = render(React.createElement(TerminalInterface, { engine }), { stdin: asStdin(stdin), stdout: asStdout(stdout), stderr: asStdout(new FakeStdout()) });
-  await sleep(40);
-  const seen: string[] = [];
-  for (const expected of ['build', 'research', 'crazy', 'plan']) {
-    stdin.write('\x05'); // Ctrl+E
-    await sleep(60);
-    const text = strip(stdout.output);
-    assert.match(text, new RegExp(`mode → ${expected}`), `cycled to ${expected}`);
-    seen.push(expected);
-  }
-  assert.deepEqual(seen, ['build', 'research', 'crazy', 'plan']);
-  instance.unmount();
+test('crazy mode: a single-step plan is finished in one pass rather than fanned out', async () => {
+  const app = await mount({
+    mode: 'crazy',
+    taskQueue: [{ id: 'a', title: 'the only step', status: 'pending' }],
+  });
+  await app.submit('do the work');
+  await app.settle(200);
+  assert.equal(app.calls.swarms, 0, 'spinning up workers for one step costs more than it saves');
+  app.unmount();
 });
 
-test('Shift+Tab cycles the permission mode manual → accept edits → bypass → manual', async () => {
-  const engine = fakeEngine('build', () => {});
-  (engine.state as unknown as { taskQueue: readonly unknown[] }).taskQueue = [];
-  const stdin = new FakeStdin();
-  const stdout = new FakeStdout();
-  const instance = render(React.createElement(TerminalInterface, { engine }), { stdin: asStdin(stdin), stdout: asStdout(stdout), stderr: asStdout(new FakeStdout()) });
-  await sleep(40);
-  for (const expected of ['accept edits', 'bypass', 'manual']) {
-    stdin.write('\x1b[Z'); // back-tab (Shift+Tab)
-    await sleep(60);
-    assert.match(strip(stdout.output), new RegExp(`permissions → ${expected}`), `cycled to ${expected}`);
+// --- the volatile tail -------------------------------------------------------
+
+test('persistent memory is the last thing in the system frame', async () => {
+  // Providers cache a prompt by matching a prefix, so the first byte that
+  // changes ends the saving for everything after it. Memory is the one part of
+  // this frame that changes mid-run — `write_memory` appends to it and the
+  // frame is rebuilt on the next turn — so it has to be last or it re-charges
+  // whatever follows it, for the rest of the run.
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'oh-frame-'));
+  await fs.mkdir(path.join(root, '.omniharness'), { recursive: true });
+  await fs.writeFile(path.join(root, '.omniharness', 'memory.md'), '- the parser lives in src/lex.ts\n', 'utf8');
+  // A workspace skill, so the skill list is actually rendered. Without one the
+  // line never appears and an assertion about where it sits passes vacuously —
+  // which is how the first version of this test failed to catch the bug it
+  // was written for.
+  await fs.writeFile(path.join(root, 'OMNIHARNESS.md'),
+    '## lint\ndescription: run the linter\ncommand: echo lint\n', 'utf8');
+
+  const live = chatServer(() => ({ choices: [{ finish_reason: 'stop', message: { content: 'ok' } }] }));
+  try {
+    const engine = await createMastraEngine({ workspaceRoot: root, endpoint: live.url, mode: 'crazy' });
+    await engine.run('hi');
+    const system: string = live.calls[0].messages[0].content;
+
+    const memoryAt = system.indexOf('PERSISTENT MEMORY');
+    assert.ok(memoryAt > 0, 'the memory file should have reached the frame');
+    assert.ok(system.includes('Custom skills available'), 'the skill list must actually be present for this test to mean anything');
+    assert.ok(
+      system.indexOf('src/lex.ts') > 0,
+      'and its contents with it',
+    );
+    // Nothing stable may follow it.
+    assert.equal(
+      system.slice(memoryAt).indexOf('Custom skills available'), -1,
+      'the skill list must come before memory, or every remembered fact re-charges it',
+    );
+    assert.equal(system.slice(memoryAt).indexOf('VOICE'), -1, 'nothing of the stable frame may sit after memory');
+    assert.equal(system.slice(memoryAt).indexOf('You are in '), -1, 'the mode prompt must precede memory');
+  } finally {
+    live.close();
+    await fs.rm(root, { recursive: true, force: true });
   }
-  assert.equal((engine.state as { permissionMode: string }).permissionMode, 'ask', 'engine state came full circle');
-  instance.unmount();
 });

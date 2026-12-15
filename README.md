@@ -13,7 +13,7 @@ Route once, run anywhere — plan, build, research, or turn a swarm loose.
 
 <br/>
 
-<img src=".github/assets/omniharness-demo.svg" alt="OmniHarness terminal — typing a task, planning it, and fanning it out across three parallel worker lanes" width="720" style="max-width:100%"/>
+<img src=".github/assets/omniharness-demo.svg" alt="OmniHarness terminal: the centred home screen, then a task planned into three steps, run by three parallel workers, and the route lens showing which provider answered" width="720" style="max-width:100%"/>
 
 </div>
 
@@ -23,7 +23,30 @@ Route once, run anywhere — plan, build, research, or turn a swarm loose.
 
 If you use OmniRoute, generic coding agents feel slow against it — they were built for one provider and bolt routing on afterward. OmniHarness is the other way round: **OmniRoute is the execution layer, and everything above it is native to that model.** One `provider/model` intent goes out; routing, quota, failover, and provider translation stay where they belong. The harness stays fast on your gateway and still works if you point it somewhere else.
 
-It ships as two programs on one version line. `omniharness-cli` on npm is the terminal UI you install and use; the Go CLI in this repository is the orchestration engine and a scriptable command line. `omniharness serve` puts that same engine behind a page in your browser — loopback only, the same run states and the same approval card as the terminal. `omniharness desktop` opens that page in a window of its own, using a Chromium-family browser already on the machine. Nothing is bundled: no Electron, no second download.
+It ships as four front-ends over one core: a terminal UI, a scriptable CLI, a browser view served by
+`omniharness serve`, and a desktop window opened by `omniharness desktop`. All of them are clients of the
+same HTTP API and the same event stream — `internal/` has no idea a browser exists.
+
+It reads the repository's own instructions. `AGENTS.md` goes into the prompt (or `CLAUDE.md` or
+`GEMINI.md` when there is none), so a repo that documents how to build and test itself is not
+rediscovered by trial.
+
+## New in 2.0
+
+- **A redesigned terminal.** A centred home screen, a composer that carries its own settings, a receipt
+  under every answer, and a framed approval dialog. See [The terminal](#the-terminal).
+- **One question per turn.** A turn that wants to write four files asks once, not four times. Every call
+  still gets its own verdict, and denying one does not deny the rest.
+- **Edits that cannot land in the wrong place.** `edit_file` refuses an `old_text` that matches more than
+  once, instead of silently editing the first match and reporting success.
+- **Long sessions keep what matters.** When the context fills, tool output is elided first, then whole
+  turns, then the prompt, and it keeps the *newest* history (it used to drop it). The status line shows
+  how full the window is.
+- **`omniharness diagnose <session>`** reads a recorded run and reports repeated calls, a tool failing over
+  and over, work declared done with nothing checking it, and risky calls that ran without approval.
+  Deterministic, and no model is called.
+- **Tighter guarantees.** With `shell_allowed = false`, evaluators no longer run scripts the model can write,
+  and the file tools refuse to write inside `.git`. See [Safety](#safety).
 
 ## Install
 
@@ -33,9 +56,22 @@ npm install -g omniharness-cli
 
 ```bash
 omniharness            # launch the interactive TUI in the current directory
+omniharness setup      # first run: gateway, key, picker, one proving call, config
 omniharness doctor     # check the gateway connection + auth, safely
+omniharness doctor --fix  # show the fix plan, ask, then write only on a yes
+omniharness usage      # what each OmniRoute connection has left
 omniharness models     # list the routing catalog — combos · auto/* · providers
 ```
+
+`omniharness setup` proves the chosen model with one cheap call before it
+writes the config. `doctor` only reads; `doctor --fix` prints every change it
+would make and asks first. `usage` reads OmniRoute's own usage endpoint and
+never invents a spend figure.
+
+For the Go CLI, `omniharness run` and `omniharness resume` take `--model <id>`
+to route one run through a model or bare account combo (for example
+`free-stack`) without changing the saved config. The Go TUI opens the same
+picker with `Ctrl+O`; it shows the real selectable id and saves the choice.
 
 Point it at your gateway (defaults shown):
 
@@ -62,42 +98,191 @@ Cycle with **`Ctrl+E`**. Each reshapes the system frame and what the agent may t
 
 ## The terminal
 
-Everything on screen exists to make agent **intent, action, and history** legible — nothing decorative hides information.
+You have a task. The interface is built around that, and around nothing else:
+the default screen is the task, the answer, the work in flight, and the
+composer. Everything the harness knows beyond that is one keystroke away
+instead of permanently on screen.
 
-- **Native scrollback is the history.** Settled turns flow straight into your terminal's own buffer; on exit the full plain-text transcript is restored to the primary screen — a real audit trail, no parallel log to maintain.
-- **Tear-free streaming** via synchronized output (DECSET 2026), probed at startup alongside the kitty keyboard protocol.
-- **Route ribbon.** Every reply is labelled with the provider it actually came from — `via openrouter (failover)` — and failovers land in the transcript as first-class events.
-- **Context meter** against the *resolved* model's window, green → amber → red at 70 / 90 %.
-- **Per-tool cards** — `$ cmd` with exit-coloured output, `read`, `edit`, unified diffs — collapsed by default, `Ctrl+T` to expand.
-- **Scoped-trust approvals** — `y` once · `n` deny · `t` always · pick a scope: exact command → base command → whole tool.
-- **Swarm rail** — one lane per parallel worker in crazy mode, coloured by identity, with live progress.
-- **Input stays live** during a run: what you type is queued and sent the moment it ends.
-- `Ctrl+Y` copies the last reply over OSC 52 (works through SSH); a bell + OSC 9 notification fire when a long run finishes unfocused.
-- Session resume, prompt history, `/find`, `/chapters`, and a `Ctrl+L` layout-budget overlay.
+- **One default view, four lenses.** `Ctrl+L` cycles **run → agents → plan →
+  route → sessions**; `Esc` returns to the run. A lens replaces the live region
+  and leaves the composer where it is, so switching never costs you your place.
+- **`Ctrl+K` is the command palette** — every command, mode, permission, engine
+  and view in one searchable list. Nothing here is reachable only by a shortcut
+  you had to be told about; the same commands work typed as `/route`, `/save`,
+  `/mode build`.
+- **Native scrollback is the history.** Settled turns are written straight into
+  your terminal's own buffer, so they are still there after you quit — a real
+  audit trail, no parallel log to maintain.
+- **Tear-free streaming** via synchronized output (DECSET 2026), probed at
+  startup alongside the kitty keyboard protocol.
+- **The status line is an instrument, not a sentence.** What the harness is
+  doing right now leads, alone, on the left — it is the only thing on that row
+  anybody reads while a turn is in flight. Against the far edge, quietly: the
+  workspace, the provider that answered once one has, and how full the context
+  window is. Provider, model, route profile, failover chain, measured latency,
+  tokens and spend live in the **route** lens. A figure the gateway did not
+  report is absent, never a zero.
+- **Tool calls read as what they did** — `$ go test ./...`, `read
+  gateway/fallback.go` — one row each, in the order the work happened, with the
+  outcome in the marker. A failure prints its output straight away; a success
+  keeps it until `Ctrl+T` asks, which prints it below rather than reflowing
+  what you have already read. Diffs render as diffs.
+- **Approvals are unmissable**: a framed dialog above the composer — the one
+  bordered thing on the screen — naming the tool, the workspace it will run in
+  and the exact call. `y` once · `n` deny · `a` always · a digit picks a trust
+  scope (exact command → base command → whole tool). A window too short for the
+  frame gets the same dialog without it, rather than a redraw that tears.
+- **Parallel work is legible.** The run view keeps a three-row digest of the
+  swarm; the **agents** lens lists every worker, its state, its latest note and
+  the calls it has made.
+- **Three widths, three designs.** Narrow drops secondary metadata rather than
+  truncating it; wide adds a plan/agents rail rather than longer lines, set
+  against the edge of a bounded frame — past the point where more columns buy
+  more information, the extra width becomes margin instead of stretch.
+- **A home screen that is a screen.** An untouched session opens on the
+  wordmark, the composer, the mode dial and one tip, set as a single group in the
+  middle of the window, the way OpenCode and Kilo open. The mode in force
+  carries the composer's own mark, so the dial and the surface read as one
+  device. At the first task the masthead is printed into scrollback and the
+  composer drops to the floor, where it stays. A short window gives up the tip,
+  then the description, then the wordmark, before it would ever overflow.
+- **It talks like a tool.** No greeting, no sign-off, no capability list, no
+  emoji. The voice rules lead the system frame in every mode — ahead of the work
+  discipline, because buried behind it they were the first thing dropped — and
+  carry a worked counter-example of the chat-product answer they exist to
+  prevent. Say "hi" and you get the state of the workspace, not a welcome.
+- **The plain set is actually plain.** On a terminal that cannot draw box
+  characters — `OMNIHARNESS_ASCII=1`, or a non-UTF-8 locale — every glyph, meter,
+  caret, ellipsis, arrow and dash falls back to ASCII. A test drives eight
+  screens in that mode and fails on any byte above 127, because a fallback that
+  leaks one Unicode character is not a fallback: it is `â€"` on a CP1252
+  console.
+- **The composer is a surface.** A filled block with a spine down its left
+  edge in the mode's colour, not a box and not a rule, and it grows with a
+  multi-line draft. Its last row is the settings the next task will run with —
+  mode · engine on the left, `approvals manual` / `accept edits` / `bypass` on
+  the right in the colour of the risk — because those belong to what you are
+  about to type, not to the status line.
+- **Your task owns its turn.** The prompt you typed is set on a band across the
+  window, so scrolling back through a long session you look for the bands and
+  not for a caret among the tool rows.
+- **Every answer ends with a receipt.** `▣ build · auto/best-coding · via
+  anthropic · 12s` — the mode, the engine, the provider when that is news, and
+  the time when it is worth saying. Only what was measured; nothing is filled in.
+- **Code wraps like an editor wraps.** A long line in a code block breaks at a
+  space or after punctuation and hangs its continuation past the line's own
+  indent, instead of being cut mid-token.
+- **Input stays live** during a run: what you type is queued and sent the moment
+  it ends.
+- `Ctrl+Y` copies the last reply over OSC 52 (works through SSH); a bell + OSC 9
+  notification fire when a long run finishes unfocused.
 
 <details>
 <summary><b>Keys & slash commands</b></summary>
 
 | Key | Action |
 |-----|--------|
-| `Ctrl+O` | model picker (combos + `auto/*`) |
+| `Ctrl+K` | command palette — everything, searchable |
+| `Ctrl+L` | cycle views (run · agents · plan · route · sessions) |
+| `Ctrl+O` | engine picker (combos + `auto/*`) |
 | `Ctrl+E` | cycle mode |
-| `Ctrl+T` | expand / collapse the latest tool card |
+| `Shift+Tab` | cycle permissions |
+| `Ctrl+T` | print the output of the newest call that has not shown it yet |
 | `Ctrl+Y` | copy the last reply to the clipboard |
-| `Ctrl+L` | layout-budget overlay |
 | `Ctrl+J` | newline (`Shift+Enter` on kitty terminals) |
 | `Ctrl+C` | cancel the run, or quit when idle |
+| `Esc` | close an overlay, or return to the run view |
 
-`/help` · `/clear` · `/sessions` · `/save <name>` · `/forget <name>` · `/attach <files>` · `/find <text>` · `/chapters`
+`/run` · `/agents` · `/plan` · `/route` · `/sessions` · `/model` · `/mode <name>` ·
+`/perms <name>` · `/clear` · `/save <name>` · `/forget <name>` · `/resume <name>` ·
+`/attach <files>` · `/find <text>` · `/copy` · `/cancel` · `/skills` · `/help` ·
+`/quit`
+
+Set `OMNIHARNESS_ASCII=1` for a plain-ASCII marker set, or `NO_COLOR` /
+`OMNIHARNESS_THEME=light` for the colour variants.
 
 </details>
+
+## The web view and the desktop window
+
+`omniharness serve` starts a loopback HTTP API and serves a browser view from the same port. Everything it
+needs is compiled into the binary — no bundler, no CDN, no webfont — so it draws itself on a machine with no
+network, the same promise the TUI makes.
+
+```bash
+omniharness serve --port 20140     # http://127.0.0.1:20140/
+omniharness desktop                # the same server, opened in its own window
+```
+
+`desktop` is not the web view with the tab strip removed. It opens `/desktop`, a surface shaped for a window:
+
+| | |
+|---|---|
+| **Timeline** | the run on a time axis, built by pairing each opener event with its closer. It answers what a scrollback cannot: where the minutes went, and what ran at the same time as what. |
+| **Route** | the same steps as a graph of what actually ran — models, tools and agents as nodes, calls as edges. A node glows while it works and a packet crosses an edge for as long as the call is in flight. |
+| **Details** | the whole payload behind any row: the model that answered, tokens, estimated cost, latency. |
+| **Sessions** | click one to replay it. Past runs are read back from the store, timeline and all. |
+| **Palette** | <kbd>ctrl</kbd>+<kbd>k</kbd> over commands and sessions; `y`/`n` answers a pending approval. |
+
+The window is backed by a Chromium-family browser already on the machine, running app mode against a profile of
+its own, so it neither inherits your cookies nor disturbs a browser you already have open. There is no bundled
+runtime: Electron would add roughly 150MB to a binary whose whole point is being one file.
+
+Panes are resizable and their sizes persist. A run started anywhere — this window, the TUI, a `curl` against
+the API — shows up in all of them, because they all read the same event stream.
+
+### The HTTP API
+
+Every route is bound to loopback and guarded against DNS rebinding: the `Host` header must be a loopback host,
+and any `Origin` must be a loopback origin.
+
+| Endpoint | Method | Purpose |
+|---|---|---|
+| `/health` | GET | version, gateway reachability, auth state |
+| `/v1/tasks` | POST | run a task; returns when it finishes |
+| `/v1/tasks/{id}/cancel` | POST | cancel one running task by id |
+| `/v1/events` | GET | the live event stream (SSE); `?session=` and `?types=` filter it |
+| `/v1/event-types` | GET | every event type the runtime can publish |
+| `/v1/approvals` | GET | approvals waiting on a decision |
+| `/v1/approvals/{id}` | POST | answer one, with `{"granted":true\|false}` |
+| `/v1/sessions` | GET | recent sessions |
+| `/v1/sessions/{id}` | GET | one session, its tasks and its metrics |
+| `/v1/sessions/{id}/events` | GET | that session's stored events, for replay |
+
+`POST /v1/tasks` runs the whole task and answers once, so a client watching a five-minute run needs
+`/v1/events` to see anything in between. The SSE `id` field carries the bus publish counter: a gap means the
+server dropped events for a client that fell behind, and the session can be re-read to resynchronise.
+Delivery is lossy on purpose — a subscriber that blocked the bus would stall the run itself.
+
+Named SSE events only reach listeners that registered for them, which is why `/v1/event-types` exists. A
+client that guesses the vocabulary silently misses whole categories of event *and* misreads their sequence
+numbers as dropped data.
+
+## Safety
+
+The short version of [`SECURITY.md`](SECURITY.md), which is the one to read before relying on any of it.
+
+- **The policy gate decides every tool call.** A risk class set to `ask` does not run until you answer, and
+  a whole turn is decided before any of it runs, so you are asked once per turn. A short or failed answer
+  denies everything.
+- **`shell_allowed = false` means no shell**, including by way of another tool or an evaluator running a
+  script the model could have written.
+- **The file tools stay in the workspace and out of `.git`**, where a hook or config entry would be a way
+  to run code later.
+- **Hooks can refuse, never permit.** Code on the tool path (a Go API, `internal/hook`) can stop a call
+  before policy sees it; nothing can wave one through past policy.
+- **Credentials stay put.** No subprocess inherits `OMNIROUTE_API_KEY`, `OMNIROUTE_MGMT_TOKEN`,
+  `OMNIHARNESS_API_KEY` or `ROUTER_API_KEY`, and a key typed into the TUI is held in memory only.
+
+**There is no operating-system sandbox.** OmniHarness assumes a trusted workspace: what it spawns runs as
+you. For a repository you do not trust, run it in a container or VM.
 
 ## Architecture
 
 Two front ends over one core. `internal/gateway` is the **only** place that talks to OmniRoute — swap it for a direct provider or an in-process stub and the whole suite runs offline.
 
 ```
-        TUI (npm, Ink/React)          headless CLI (Go, cobra)
+  TUI (npm, Ink/React)   CLI (Go, cobra)   web view   desktop window
                     \                 /
              ┌───────────────────────────────┐
              │          core runtime         │   wiring · lifecycle · typed event spine
@@ -114,41 +299,20 @@ Two front ends over one core. `internal/gateway` is the **only** place that talk
 The Go side (`internal/**`) carries the orchestration engine and a scriptable CLI:
 
 ```bash
+omniharness setup                        # first run: gateway, key, picker, proving call, config
 omniharness doctor                       # check endpoint + auth, safely
+omniharness doctor --fix                 # show the plan, ask, then write on a yes
+omniharness usage                        # quota and credits per connection
 omniharness run "fix the failing test"   # headless, current directory
+omniharness run "fix the test" --model free-stack  # one run, not saved
+omniharness resume <id> --model auto/cheap         # resume with another route
 omniharness stack                        # choose the model combo
 omniharness stats                        # spend, tool use and outcomes — by model, tool and strategy
-omniharness doctor --fix                 # offer to write the config and pick a combo that works
-omniharness serve                        # the browser UI on http://127.0.0.1:20140/
-omniharness desktop                      # that page in a window of its own
-omniharness sessions | models            # saved sessions, the routing catalog
+omniharness diagnose <session>           # anti-patterns in a recorded run; no model is called
+omniharness serve                        # loopback HTTP API + the browser view
+omniharness desktop                      # the same harness in its own window
+omniharness sessions | models | stats
 ```
-
-`doctor` only reads. `doctor --fix` prints every change it would make, asks, and
-writes only after a yes; it never starts a run and never spends money.
-
-When a run ends, it prints a short block: elapsed time, the cost when the
-gateway priced it, the files it changed, every check it ran with how each
-ended, and the command that picks the session back up (`omniharness resume <id>`).
-
-`run` flags:
-
-| flag | what it does |
-|------|--------------|
-| `-p, --prompt <text>` | the task |
-| `-f, --file <path>` | read the prompt from a file |
-| `--session <id>` | attach to an existing session |
-| `--headless` | no TUI; progress goes to stderr |
-| `--json` | print the result as JSON |
-| `--cwd <dir>` | working directory (default: current) |
-| `--max-tokens <n>` | token budget |
-| `--max-cost <usd>` | estimated cost budget |
-| `--max-duration <dur>` | wall-clock budget |
-| `--max-tool-calls <n>` | tool-call budget |
-| `--quiet` | no progress; the result still prints |
-
-`serve` takes `--port` (default 20140) and binds to loopback only. `desktop`
-takes `--port` (20140), `--width` (1280) and `--height` (860).
 
 Prebuilt binaries ship with every [release](https://github.com/shipking-ai/omniharness/releases) — linux, macOS and Windows, amd64 and arm64. Download the archive for your platform, or build from a checkout with `go build ./cmd/omniharness`.
 
@@ -170,11 +334,12 @@ cd npm && npm install && npm test && npm run build
 
 # Go core
 gofmt -l ./cmd ./internal && go vet ./... && go test ./...
+bash scripts/check-versions.sh           # Go, npm and docs agree on the version
 ```
 
 Every pull request runs [`ci.yml`](.github/workflows/ci.yml) — gofmt, `go vet`, the Go suite, and the TypeScript suite + build — and both checks are required to merge. That is where the Go side is gated. A push to `main` that changes shipped code then runs [`publish.yml`](.github/workflows/publish.yml), which re-runs the TypeScript suite, publishes `omniharness-cli` via npm **trusted publishing (OIDC)** — no token is stored, provenance is attached automatically — then cross-compiles the Go CLI for all six targets and attaches them to a tagged GitHub release with notes generated from that release's commits.
 
-A version number is something people depend on, so documentation, the landing page, tests and workflow edits do not cut one; a commit touching both docs and code still does. To release anyway — a corrected README inside the npm tarball, or a release that failed partway — run the workflow by hand from the Actions tab.
+A version number is something people depend on, so documentation, the landing page, tests and workflow edits do not cut one; a commit touching both docs and code still does. Each release bumps the patch from the version on npm. To start a new line — 2.0.0 was cut this way — set the version in `npm/package.json`: a version there newer than the published one is released as written. To release anyway — a corrected README inside the npm tarball, or a release that failed partway — run the workflow by hand from the Actions tab.
 
 The Go suite is hermetic: tests pin an explicit workspace, so results never depend on whether your checkout has uncommitted changes. Point a run at a different tree with `--workspace` or `OMNIHARNESS_WORKSPACE`.
 
