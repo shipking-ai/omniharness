@@ -223,3 +223,75 @@ func TestPendingApprovalsAreListable(t *testing.T) {
 		t.Errorf("listed approval = %+v, want enough to decide on", p)
 	}
 }
+
+// The browser offers the same three answers as the terminal: once, this
+// session, deny. "For this session" has to cover the next question about the
+// same tool, or the button says something it does not do.
+func TestApprovalForTheSessionCoversTheNextQuestion(t *testing.T) {
+	b := newApprovalBroker(event.NewBus(), time.Minute)
+	granted, _ := ask(b)
+	p := waitPending(t, b)
+
+	if rec := post(t, b, "/v1/approvals/"+p.ID, `{"decision":"session"}`); rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	select {
+	case g := <-granted:
+		if !g {
+			t.Fatal("the answer was read as a denial")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the run never woke up")
+	}
+
+	// The same tool again: no question, no waiting.
+	second := make(chan bool, 1)
+	go func() {
+		g, err := b.RequestApproval(context.Background(),
+			policy.Request{Tool: "git", Risk: tools.RiskHigh, AgentID: "a1"}, "again")
+		if err == nil {
+			second <- g
+		}
+	}()
+	select {
+	case g := <-second:
+		if !g {
+			t.Fatal("a session grant did not cover the next call of the same tool")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the next call is still waiting for a person after a session grant")
+	}
+}
+
+// "Once" means once. If it quietly behaved like "session" the two buttons
+// would be the same button.
+func TestApprovalOnceDoesNotCoverTheNextQuestion(t *testing.T) {
+	b := newApprovalBroker(event.NewBus(), time.Minute)
+	granted, _ := ask(b)
+	p := waitPending(t, b)
+	post(t, b, "/v1/approvals/"+p.ID, `{"decision":"once"}`)
+	<-granted
+
+	ask(b)
+	waitPending(t, b) // a second question must still arrive
+}
+
+// An answer this build does not know is a client bug, not a denial: say so and
+// leave the question waiting.
+func TestApprovalUnknownDecisionIsRejectedAndLeavesTheQuestion(t *testing.T) {
+	b := newApprovalBroker(event.NewBus(), time.Minute)
+	ask(b)
+	p := waitPending(t, b)
+
+	if rec := post(t, b, "/v1/approvals/"+p.ID, `{"decision":"maybe"}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", rec.Code)
+	}
+	if len(b.list()) != 1 {
+		t.Error("a rejected answer resolved the question")
+	}
+
+	// The old shape still works, for clients written before `decision` existed.
+	if rec := post(t, b, "/v1/approvals/"+p.ID, `{"granted":false}`); rec.Code != http.StatusOK {
+		t.Fatalf("legacy granted=false = %d, want 200", rec.Code)
+	}
+}

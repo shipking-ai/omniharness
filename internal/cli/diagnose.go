@@ -27,6 +27,8 @@ func newDiagnoseCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "diagnose <session>",
 		Short: "Find anti-patterns in a recorded run",
+		Example: `  omniharness diagnose sess_123
+  omniharness diagnose sess_123 --strict --json`,
 		Long: `Read a session's trajectory and report anti-patterns: identical calls
 repeated with nothing learned between them, one tool failing over and over,
 work declared finished with nothing having checked it, and high-risk calls

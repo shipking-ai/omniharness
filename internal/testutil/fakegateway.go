@@ -56,9 +56,17 @@ type FakeOmniRoute struct {
 	// UpgradeRequired, when set, makes /v1/models answer 426 "Use WebSocket."
 	// exactly like OmniRoute's WebSocket-only listener.
 	UpgradeRequired bool
+	// UsageJSON, when set, is served for GET /api/usage/<connectionId>.
+	UsageJSON string
+	// KeysJSON, when set, is served for GET /api/keys.
+	KeysJSON string
 	// CatalogIDs, when set, is returned by /v1/models instead of the default
 	// single fake/m1 entry.
 	CatalogIDs []string
+	// ActAndAnswer makes a prose-only step act once before it answers: the
+	// first request of a run gets a tool call, and the reply comes after the
+	// tool result. Set it to false to script a model that never acts.
+	ActAndAnswer bool
 	// RoutingQuality, when non-nil, is served from GET /v1/explain/routing —
 	// each entry a "provider/model:classification" pair (e.g.
 	// "cursor/opus:degraded"). Nil means the route is not registered at all,
@@ -69,9 +77,16 @@ type FakeOmniRoute struct {
 }
 
 // NewFakeOmniRoute starts the fake server.
+//
+// By default the fake behaves like a model that actually works: a step with no
+// tool calls, asked before any tool result exists, is turned into one tool call
+// and the plain reply is served after it. Without that, every scripted test
+// looked like a model that answered a file task with words and no action — a
+// run the harness now (correctly) refuses to call completed. A test that wants
+// to script exactly that must set ActAndAnswer to false.
 func NewFakeOmniRoute(t *testing.T, steps ...FakeStep) *FakeOmniRoute {
 	t.Helper()
-	f := &FakeOmniRoute{t: t, steps: steps}
+	f := &FakeOmniRoute{t: t, steps: steps, ActAndAnswer: true}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/models", func(w http.ResponseWriter, r *http.Request) {
 		f.recordAuth(r)
@@ -98,6 +113,29 @@ func NewFakeOmniRoute(t *testing.T, steps ...FakeStep) *FakeOmniRoute {
 			data = append(data, map[string]any{"id": id, "object": "model"})
 		}
 		json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": data})
+	})
+	mux.HandleFunc("/api/usage/", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		body := f.UsageJSON
+		f.mu.Unlock()
+		if body == "" {
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"error":{"message":"Unknown API route: /api/usage"}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, body)
+	})
+	mux.HandleFunc("/api/keys", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		body := f.KeysJSON
+		f.mu.Unlock()
+		if body == "" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, body)
 	})
 	mux.HandleFunc("/v1/explain/routing", func(w http.ResponseWriter, r *http.Request) {
 		// Every other optional field on this fake is read live, at request
@@ -179,14 +217,65 @@ func NewFakeOmniRoute(t *testing.T, steps ...FakeStep) *FakeOmniRoute {
 			fmt.Fprint(w, "{this is not json at all")
 			return
 		}
+		if f.ActAndAnswer && len(req.Tools) > 0 && len(step.ToolCalls) == 0 && !requestHasToolResult(req) {
+			// Behave like a model that works: act first, answer after the
+			// result. Keyed on the request, not the queue, so every agent in a
+			// parallel run acts on its own first turn.
+			step.Content = ""
+			step.ToolCalls = []gateway.ToolCall{ToolCall("act-1", "read_file", `{"path":"README.md"}`)}
+		}
 		if step.Delay > 0 {
 			time.Sleep(step.Delay)
 		}
-		w.Header().Set("Content-Type", "application/json")
 		finish := "stop"
 		if len(step.ToolCalls) > 0 {
 			finish = "tool_calls"
 		}
+		if req.Stream {
+			// Real chunking, not one flush at the end: a client that waits for
+			// the whole body would pass a single-blob fake and fail here.
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.Header().Set("X-OmniRoute-Provider", "fake")
+			w.Header().Set("X-OmniRoute-Model", "m1")
+			w.WriteHeader(http.StatusOK)
+			flusher, _ := w.(http.Flusher)
+			if step.Content != "" {
+				for i := 0; i < len(step.Content); i += 4 {
+					end := i + 4
+					if end > len(step.Content) {
+						end = len(step.Content)
+					}
+					fmt.Fprintf(w, "data: %s\n\n", mustJSON(map[string]any{
+						"choices": []map[string]any{{"index": 0, "delta": map[string]any{"content": step.Content[i:end]}}},
+					}))
+					if flusher != nil {
+						flusher.Flush()
+					}
+				}
+			}
+			if len(step.ToolCalls) > 0 {
+				calls := make([]map[string]any, 0, len(step.ToolCalls))
+				for i, tc := range step.ToolCalls {
+					calls = append(calls, map[string]any{
+						"index": i, "id": tc.ID, "type": "function",
+						"function": map[string]any{"name": tc.Function.Name, "arguments": tc.Function.Arguments},
+					})
+				}
+				fmt.Fprintf(w, "data: %s\n\n", mustJSON(map[string]any{
+					"choices": []map[string]any{{"index": 0, "delta": map[string]any{"tool_calls": calls}}},
+				}))
+			}
+			fmt.Fprintf(w, "data: %s\n\n", mustJSON(map[string]any{
+				"choices": []map[string]any{{"index": 0, "delta": map[string]any{}, "finish_reason": finish}},
+				"usage":   map[string]any{"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 150},
+			}))
+			fmt.Fprint(w, "data: [DONE]\n\n")
+			if flusher != nil {
+				flusher.Flush()
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{
 			"choices": []map[string]any{{
 				"index":         0,
@@ -302,6 +391,26 @@ func (f *FakeOmniRoute) RequestsSnapshot() []gateway.ChatRequest {
 	out := make([]gateway.ChatRequest, len(f.Requests))
 	copy(out, f.Requests)
 	return out
+}
+
+// requestHasToolResult reports whether the conversation already carries a tool
+// result, which is how the fake knows it is answering after acting.
+func requestHasToolResult(req gateway.ChatRequest) bool {
+	for _, m := range req.Messages {
+		if m.Role == "tool" {
+			return true
+		}
+	}
+	return false
+}
+
+// mustJSON encodes a value for a scripted SSE frame.
+func mustJSON(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
 }
 
 // ToolCall builds a scripted tool call.

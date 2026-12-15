@@ -383,9 +383,11 @@ func TestAgentKeepsTheFirstReplanReason(t *testing.T) {
 // A normal run — no request_replan call anywhere — must report no reason at
 // all, not an empty-but-non-nil signal.
 func TestAgentWithNoReplanRequestHasNoReason(t *testing.T) {
+	// A question, not a change: this run legitimately ends with words and no
+	// tool call (see TestAgentAsksAgainWhenTheTaskNeedsWork for the other case).
 	fake := testutil.NewFakeOmniRoute(t, testutil.FakeStep{Content: "done"})
 	deps := testDeps(t, fake, t.TempDir())
-	ag, err := runAgent(t, deps, task.Spec{Prompt: "fix the bug"}, RoleImplementer)
+	ag, err := runAgent(t, deps, task.Spec{Prompt: "explain what the build process does"}, RoleImplementer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -798,5 +800,148 @@ func TestHooksRunExactlyOncePerCallInATurn(t *testing.T) {
 	}
 	if got := atomic.LoadInt32(&seen); got != 3 {
 		t.Fatalf("the hook saw %d calls for a 3-call turn", got)
+	}
+}
+
+// transcriptHas reports whether a message with this text is in the transcript.
+func transcriptHas(msgs []gateway.Message, want string) bool {
+	for _, m := range msgs {
+		if m.Content == want {
+			return true
+		}
+	}
+	return false
+}
+
+// A task that asks for work in the workspace is not finished by a description
+// of that work. The model is asked once more; when it acts, the run completes
+// and the file is really there.
+func TestAgentAsksAgainWhenTheTaskNeedsWork(t *testing.T) {
+	dir := t.TempDir()
+	fake := testutil.NewFakeOmniRoute(t,
+		testutil.FakeStep{Content: "I created hello.txt for you."},
+		testutil.FakeStep{ToolCalls: []gateway.ToolCall{
+			testutil.ToolCall("c1", "write_file", `{"path":"hello.txt","content":"hi"}`),
+		}},
+		testutil.FakeStep{Content: "done"},
+	)
+	fake.ActAndAnswer = false // scripted: this model never acts
+	deps := testDeps(t, fake, dir)
+	spec := task.Spec{Prompt: "create hello.txt"}
+	ag := New(deps, "sess1", "task1", RoleImplementer, "", spec, task.Profile{ModifiesFiles: true})
+	if err := ag.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if ag.Status != task.StatusCompleted {
+		t.Fatalf("status = %s, want completed after the model acted", ag.Status)
+	}
+	if ag.ToolCalls == 0 {
+		t.Fatal("no tool was called, so nothing was written")
+	}
+	if !transcriptHas(ag.Transcript, noToolCallNudge) {
+		t.Fatal("the model was never asked to do the work it described")
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "hello.txt")); err != nil || string(b) != "hi" {
+		t.Fatalf("hello.txt = %q, %v", b, err)
+	}
+	if fake.RequestCount() != 3 {
+		t.Fatalf("model calls = %d, want one prose reply, one nudge, one final", fake.RequestCount())
+	}
+}
+
+// Two prose replies on a task that needs work: the run fails. Reporting
+// "completed" here was the bug — it told the owner the work was done when
+// nothing had been touched.
+func TestAgentFailsWhenTheModelNeverActs(t *testing.T) {
+	fake := testutil.NewFakeOmniRoute(t,
+		testutil.FakeStep{Content: "I created it."},
+		testutil.FakeStep{Content: "It is definitely there."},
+	)
+	fake.ActAndAnswer = false // scripted: this model never acts
+	deps := testDeps(t, fake, t.TempDir())
+	spec := task.Spec{Prompt: "create hello.txt"}
+	ag := New(deps, "sess1", "task1", RoleImplementer, "", spec, task.Profile{ModifiesFiles: true})
+	err := ag.Run(context.Background())
+	if err == nil {
+		t.Fatal("a run that never acted was reported as success")
+	}
+	if ag.Status == task.StatusCompleted {
+		t.Fatal("status is completed although no tool was ever called")
+	}
+	if !strings.Contains(err.Error(), "without calling any tool") {
+		t.Fatalf("error = %q, want it to say no tool was called", err)
+	}
+	if ag.ToolCalls != 0 {
+		t.Fatalf("tool calls = %d", ag.ToolCalls)
+	}
+}
+
+// An image-bot envelope is not an answer. It must never be stored as the run's
+// summary or shown as its result.
+func TestAgentRejectsAToolBlobAsTheAnswer(t *testing.T) {
+	const blob = `<function_generate_image>{"chatbot_message":"Aguarde um momento","image_url":"pending","prompt":"hello"}`
+	fake := testutil.NewFakeOmniRoute(t, testutil.FakeStep{Content: blob})
+	fake.ActAndAnswer = false // scripted: this model never acts
+	deps := testDeps(t, fake, t.TempDir())
+	spec := task.Spec{Prompt: "create hello.txt"}
+	ag := New(deps, "sess1", "task1", RoleImplementer, "", spec, task.Profile{ModifiesFiles: true})
+	err := ag.Run(context.Background())
+	if err == nil {
+		t.Fatal("a tool blob was accepted as a finished task")
+	}
+	if ag.Status == task.StatusCompleted {
+		t.Fatal("status is completed although the reply was not an answer")
+	}
+	if strings.Contains(ag.Summary, "function_generate_image") {
+		t.Fatalf("the blob was stored as the summary: %q", ag.Summary)
+	}
+	if !strings.Contains(err.Error(), "not an answer") {
+		t.Fatalf("error = %q, want it to name the reply as not an answer", err)
+	}
+}
+
+// Streamed text reaches the event bus while the call is still open: this is
+// what makes the live line move instead of jumping from "asking" to the reply.
+func TestAgentPublishesStreamedDeltas(t *testing.T) {
+	fake := testutil.NewFakeOmniRoute(t,
+		testutil.FakeStep{ToolCalls: []gateway.ToolCall{
+			testutil.ToolCall("c1", "write_file", `{"path":"a.txt","content":"hi"}`),
+		}},
+		testutil.FakeStep{Content: "all done here"},
+	)
+	deps := testDeps(t, fake, t.TempDir())
+	ch, cancel := deps.Bus.Subscribe(256)
+	defer cancel()
+	spec := task.Spec{Prompt: "create a.txt"}
+	ag := New(deps, "sess1", "task1", RoleImplementer, "", spec, task.Profile{ModifiesFiles: true})
+	if err := ag.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if req := fake.LastRequest(); req == nil || !req.Stream {
+		t.Fatalf("the last chat request did not ask for a stream: %+v", req)
+	}
+	var pieces int
+	var chars int64
+	for {
+		select {
+		case e := <-ch:
+			if e.Type != event.ModelDelta {
+				continue
+			}
+			var d event.ModelDeltaData
+			if err := json.Unmarshal(e.Data, &d); err != nil {
+				t.Fatal(err)
+			}
+			pieces++
+			chars = d.Chars
+		default:
+			if pieces < 2 {
+				t.Fatalf("model deltas = %d, want the reply split into pieces", pieces)
+			}
+			if chars != int64(len("all done here")) {
+				t.Fatalf("chars = %d, want the whole reply length", chars)
+			}
+			return
+		}
 	}
 }

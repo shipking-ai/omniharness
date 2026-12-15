@@ -1,0 +1,56 @@
+{
+  "keys": [
+    {
+      "id": "5e5bdfeb-a7bc-4273-b07d-9ea51bc5a44b",
+      "name": "Claude Code",
+      "key": "redacted",
+      "machineId": "6f75212be1e0fab5",
+      "allowedModels": [],
+      "noLog": false,
+      "createdAt": "2026-08-04T20:07:28.055Z",
+      "revokedAt": null,
+      "expiresAt": null,
+      "lastUsedAt": "2026-08-21T18:03:03.431Z",
+      "keyPrefix": "sk-6f75212be",
+      "ipAllowlist": null,
+      "scopes": [
+        "self:usage"
+      ],
+      "allowedCombos": [
+        "combo/*"
+      ],
+      "throttleDelayMs": null,
+      "streamDefaultMode": "legacy",
+      "allowedQuotas": [],
+      "disableNonPublicModels": false,
+      "usageLimitEnabled": false,
+      "dailyUsageLimitUsd": null,
+      "weeklyUsageLimitUsd": null,
+      "blockedModels": [],
+      "allowedConnections": [],
+      "autoResolve": false,
+      "isActive": true,
+      "accessSchedule": null,
+      "maxRequestsPerDay": null,
+      "maxRequestsPerMinute": null,
+      "maxSessions": 0,
+      "rateLimits": null,
+      "isBanned": false,
+      "keyHash": "redacted",
+      "proxyId": null,
+      "allowedEndpoints": [],
+      "allowUsageCommand": false,
+      "chaosModeEnabled": false,
+      "cacheDefaultMode": "legacy",
+      "modelAccessMode": "all",
+      "compressionEnabled": true,
+      "allowAutoCombos": true,
+      "catalogScope": "all",
+      "codexServiceMode": "inherit",
+      "preferredConnections": [],
+      "source": "manual",
+      "allowCcDiscoveryAliases": true,
+      "forcedModel": null
+    }
+  ]
+}

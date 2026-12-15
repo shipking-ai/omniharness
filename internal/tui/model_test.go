@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"omniharness/internal/config"
+	"omniharness/internal/event"
 	"omniharness/internal/runtime"
 	"omniharness/internal/testutil"
 )
@@ -40,8 +42,8 @@ func TestModelRendersWithoutTerminal(t *testing.T) {
 	m, _ := newTestModel(t)
 	m.width, m.height = 100, 30
 	view := m.View()
-	if !strings.Contains(view, "Ctrl+O") {
-		t.Fatalf("footer shortcuts missing: %s", view)
+	if !strings.Contains(view, "? for shortcuts") {
+		t.Fatalf("hint line missing: %s", view)
 	}
 	if !strings.Contains(view, "describe a task") {
 		t.Fatalf("chat prompt missing: %s", view)
@@ -101,42 +103,48 @@ func TestModelEscClosesOverlay(t *testing.T) {
 	}
 }
 
+// An account combo is one of the three groups and still selects like it did:
+// type its name, press enter, and it is saved.
 func TestModelComboPickerSelects(t *testing.T) {
 	m, _ := newTestModel(t)
 	m.configPath = t.TempDir() + string(os.PathSeparator) + "cfg.toml"
 	m.accountCombos = []accountCombo{
-		{Name: "auto/best-coding", Strategy: "intelligent-auto", Models: []string{"deepseek/deepseek-v4-flash"}},
-		{Name: "auto/best-reasoning", Strategy: "priority", Models: []string{"moonshot/kimi-k3"}},
+		{Name: "free-stack", Strategy: "intelligent-auto", Models: []string{"deepseek/deepseek-v4-flash"}},
+		{Name: "kimi-coding", Strategy: "priority", Models: []string{"moonshot/kimi-k3"}},
 	}
 	m.overlay = OverlayModelPicker
-	m.comboSel = 0
+	m = typeFilter(t, m, "kimi-coding")
 
-	// Select first combo.
 	m2, _ := update(t, m, tea.KeyMsg{Type: tea.KeyEnter})
-	if m2.cfg.Models.Default != "auto/best-coding" {
-		t.Fatalf("model = %s, want auto/best-coding", m2.cfg.Models.Default)
+	if m2.cfg.Models.Default != "kimi-coding" {
+		t.Fatalf("model = %s, want kimi-coding", m2.cfg.Models.Default)
 	}
 	if m2.overlay != OverlayNone {
 		t.Fatalf("overlay should close after select")
 	}
 }
 
+// A gateway that could not answer is visible in the picker, not swallowed.
 func TestModelComboLoadErrorIsVisible(t *testing.T) {
 	m, _ := newTestModel(t)
-	m2, _ := update(t, m, combosMsg{Err: os.ErrNotExist})
-	if !strings.Contains(m2.View(), "could not load account combos") {
-		t.Fatal("combo load error should be visible")
+	m.width, m.height = 100, 48
+	m.overlay = OverlayModelPicker
+	m2, _ := update(t, m, combosMsg{Err: os.ErrNotExist, CatalogErr: os.ErrNotExist})
+	if !strings.Contains(m2.renderModelPicker(), "the gateway did not answer") {
+		t.Fatal("a failed combo load should be visible in the picker")
 	}
 }
 
-func TestModelComboPickerHasNoSelectionWhenAccountIsEmpty(t *testing.T) {
+// An empty account and an empty catalog leave the presets, and nothing else:
+// the picker still works and offers no id that would need a gateway.
+func TestModelComboPickerHasOnlyPresetsWhenEverythingIsEmpty(t *testing.T) {
 	m, _ := newTestModel(t)
 	m.accountCombos = nil
+	m.catalog = nil
 	m.overlay = OverlayModelPicker
-	m.comboSel = 0
 	m2, _ := update(t, m, tea.KeyMsg{Type: tea.KeyDown})
-	if m2.comboSel != 0 {
-		t.Fatalf("comboSel = %d, want 0 for empty account", m2.comboSel)
+	if m2.pickerSel != 1 {
+		t.Fatalf("pickerSel = %d, want 1 after one move through the presets", m2.pickerSel)
 	}
 	if strings.Contains(m2.View(), "provider/model id") {
 		t.Fatal("picker must not offer raw model selection")
@@ -150,18 +158,18 @@ func TestModelComboPickerNavigation(t *testing.T) {
 		{Name: "kimi-coding"},
 	}
 	m.overlay = OverlayModelPicker
-	m.comboSel = 0
+	m.pickerSel = 0
 
 	// Down.
 	m2, _ := update(t, m, tea.KeyMsg{Type: tea.KeyDown})
-	if m2.comboSel != 1 {
-		t.Fatalf("comboSel = %d, want 1", m2.comboSel)
+	if m2.pickerSel != 1 {
+		t.Fatalf("pickerSel = %d, want 1", m2.pickerSel)
 	}
 
 	// Up.
 	m3, _ := update(t, m2, tea.KeyMsg{Type: tea.KeyUp})
-	if m3.comboSel != 0 {
-		t.Fatalf("comboSel = %d, want 0", m3.comboSel)
+	if m3.pickerSel != 0 {
+		t.Fatalf("pickerSel = %d, want 0", m3.pickerSel)
 	}
 }
 
@@ -304,9 +312,9 @@ func TestModelViewRenders(t *testing.T) {
 	if view == "" {
 		t.Fatal("View() returned empty string")
 	}
-	// Should contain footer with shortcuts.
-	if !strings.Contains(view, "Ctrl+O") {
-		t.Fatalf("footer shortcuts missing: %s", view)
+	// Should contain the hint line under the prompt box.
+	if !strings.Contains(view, "? for shortcuts") {
+		t.Fatalf("hint line missing: %s", view)
 	}
 }
 
@@ -331,6 +339,7 @@ func TestModelHelpOverlay(t *testing.T) {
 
 func TestModelModelPickerOverlay(t *testing.T) {
 	m, _ := newTestModel(t)
+	m.width, m.height = 100, 48
 	m.overlay = OverlayModelPicker
 	m.accountCombos = []accountCombo{
 		{Name: "free-stack", Strategy: "intelligent-auto"},
@@ -338,5 +347,65 @@ func TestModelModelPickerOverlay(t *testing.T) {
 	view := m.View()
 	if !strings.Contains(view, "free-stack") {
 		t.Fatalf("combo missing: %s", view)
+	}
+}
+
+// The visible half of streaming: the reply grows in the chat while the call is
+// still open, and goes away when the finished reply arrives.
+func TestModelShowsTheReplyWhileItStreams(t *testing.T) {
+	m, _ := newTestModel(t)
+	m.width, m.height = 100, 30
+	m.running = true
+
+	raw, err := json.Marshal(event.ModelDeltaData{
+		Model: "auto/cheap", Text: "half a reply", Chars: 12,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _ = update(t, m, eventMsg{E: event.Event{Type: event.ModelDelta, Data: raw}})
+	if !strings.Contains(m.View(), "half a reply") {
+		t.Fatalf("the streamed text is not on screen:\n%s", m.View())
+	}
+
+	final, err := json.Marshal(event.ModelRespondedData{Model: "auto/cheap", TokensIn: 10, TokensOut: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _ = update(t, m, eventMsg{E: event.Event{Type: event.ModelResponded, Data: final}})
+	if strings.Contains(m.View(), "half a reply") {
+		t.Fatalf("the live preview outlived the reply:\n%s", m.View())
+	}
+}
+
+// The footer names the model that answered and its provider, and shows a cost
+// only when the gateway measured one: "$0.000" reads as "this run was free".
+func TestFooterNamesTheAnsweringModelAndHidesAnUnpricedCost(t *testing.T) {
+	m, _ := newTestModel(t)
+	m.width, m.height = 100, 30
+	m.metrics.CostUSD = 0
+
+	raw, err := json.Marshal(event.ModelRespondedData{
+		Model: "auto/cheap", Provider: "nw", Strategy: "auto", Attempts: 2,
+		TokensIn: 10, TokensOut: 5,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _ = update(t, m, eventMsg{E: event.Event{Type: event.ModelResponded, Data: raw}})
+
+	// The footer itself, not the whole screen: the chat line also names the
+	// provider, and a test that reads the screen would pass without this.
+	footer := m.renderFooter()
+	if !strings.Contains(footer, "via nw") {
+		t.Fatalf("the footer does not name the provider that answered:\n%s", footer)
+	}
+	if strings.Contains(footer, "$0.000") {
+		t.Fatalf("an unpriced run shows a cost:\n%s", footer)
+	}
+
+	m.metrics.CostUSD = 0.0042
+	if !strings.Contains(m.renderFooter(), "$0.004") {
+		t.Fatalf("a priced run shows no cost:\n%s", m.renderFooter())
 	}
 }

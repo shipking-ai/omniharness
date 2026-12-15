@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"omniharness/internal/config"
+	"omniharness/internal/fault"
 	"omniharness/internal/mcp"
 	"omniharness/internal/policy"
 	"omniharness/internal/runtime"
@@ -31,6 +32,7 @@ type RootOptions struct {
 	LogLevel   string
 	Workspace  string
 	Yes        bool // approve-all for the run commands
+	Verbose    bool // print the full error behind a failure
 }
 
 var rootOpts RootOptions
@@ -39,18 +41,25 @@ var rootOpts RootOptions
 func NewRootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "omniharness",
-		Short: "Agent orchestration above OmniRoute",
-		Long: `OmniHarness is an agent orchestration system that analyzes tasks, selects
-execution strategies, orchestrates capability-driven agents, and routes model
-execution through OmniRoute. It is local-first and headless-capable.`,
+		Short: "Plan a task, run it with agents, and show what happened",
+		Example: `  omniharness
+  omniharness run "fix the failing test in ./internal/task"
+  omniharness doctor --fix`,
+		Long: `OmniHarness plans a task, picks a strategy, runs it with agents and sends
+every model call through OmniRoute. It runs on this machine and keeps its own
+records.`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Version:       version.Short(), // cobra prefixes the program name itself
 		Args:          cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// Bare `omniharness` opens the TUI when attached to a terminal,
-			// otherwise shows help.
+			// otherwise shows help. A first run with no config gets the one
+			// setup screen instead: a cockpit with no model is a dead end.
 			if isTerminal(os.Stdout) {
+				if _, err := os.Stat(configPath()); os.IsNotExist(err) {
+					return runSetup(cmd.Context(), os.Stdin, os.Stdout, configPath(), false)
+				}
 				return runTUI(cmd.Context(), rootOpts)
 			}
 			return cmd.Help()
@@ -62,6 +71,12 @@ execution through OmniRoute. It is local-first and headless-capable.`,
 	root.PersistentFlags().StringVar(&rootOpts.LogLevel, "log-level", "", "override log level (debug|info|warn|error)")
 	root.PersistentFlags().StringVar(&rootOpts.Workspace, "workspace", "", "directory the agent may touch (default: current directory)")
 	root.PersistentFlags().BoolVar(&rootOpts.Yes, "yes", false, "auto-approve high-risk actions (use with care)")
+	root.PersistentFlags().BoolVar(&rootOpts.Verbose, "verbose", false, "print the full error behind a failure (also OMNIHARNESS_DEBUG=1)")
+	// The flag has to be read before any command runs, because the failure it
+	// explains can happen in the first one.
+	root.PersistentPreRun = func(cmd *cobra.Command, args []string) {
+		fault.SetVerbose(rootOpts.Verbose)
+	}
 
 	root.AddCommand(
 		newRunCmd(),
@@ -81,6 +96,8 @@ execution through OmniRoute. It is local-first and headless-capable.`,
 		newDiagnoseCmd(),
 		newUpdateCmd(),
 		newStackCmd(),
+		newUsageCmd(),
+		newSetupCmd(),
 	)
 	return root
 }
@@ -91,9 +108,14 @@ execution through OmniRoute. It is local-first and headless-capable.`,
 // attached to a terminal.
 func newStartCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:   "start",
-		Short: "Start the harness: authenticate (prompts for a key if needed) and open the cockpit",
-		Args:  cobra.NoArgs,
+		Use:     "start",
+		Short:   "Open the legacy Go cockpit in this terminal",
+		Example: `  omniharness start`,
+		Long: "Open the legacy Go cockpit in this terminal.\n\n" +
+			"The supported terminal UI is the npm package: npm install -g omniharness-cli,\n" +
+			"then run `omniharness`. This command authenticates the same way and opens\n" +
+			"the Go cockpit, which is kept for scripting and for a machine without Node.",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runTUI(cmd.Context(), rootOpts)
 		},
@@ -102,24 +124,41 @@ func newStartCmd() *cobra.Command {
 
 func newTUISubCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:   "tui",
-		Short: "Launch the terminal UI",
-		Args:  cobra.NoArgs,
+		Use:     "tui",
+		Short:   "Open the legacy Go cockpit in this terminal",
+		Example: `  omniharness tui`,
+		Long: "Open the legacy Go cockpit.\n\n" +
+			"The terminal UI people install is the npm package:\n" +
+			"npm install -g omniharness-cli, then run `omniharness`.",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runTUI(cmd.Context(), rootOpts)
 		},
 	}
 }
 
+// configPath is where the config file is read from: --config, then
+// OMNIHARNESS_CONFIG, then ~/.omniharness.toml.
+//
+// The environment variable exists so a test or a wrapper can point at a config
+// of its own. Without it the CLI test suite read the developer's home config,
+// which holds an MCP server list — so `go test ./...` started whatever servers
+// that file named.
+func configPath() string {
+	if rootOpts.ConfigPath != "" {
+		return rootOpts.ConfigPath
+	}
+	if v := os.Getenv("OMNIHARNESS_CONFIG"); v != "" {
+		return v
+	}
+	return config.DefaultPath()
+}
+
 // loadConfig resolves the effective configuration from flags + file + env.
 func loadConfig() (config.Config, error) {
-	path := rootOpts.ConfigPath
-	if path == "" {
-		path = config.DefaultPath()
-	}
-	cfg, err := config.Load(path)
+	cfg, err := config.Load(configPath())
 	if err != nil {
-		return cfg, err
+		return cfg, configFault(err, configPath())
 	}
 	if rootOpts.DataDir != "" {
 		cfg.Persistence.Dir = rootOpts.DataDir
@@ -185,17 +224,21 @@ func runTUI(ctx context.Context, opts RootOptions) error {
 	}
 	rt, err := runtime.New(cfg, runtime.Options{})
 	if err != nil {
-		return fmt.Errorf("runtime: %w", err)
+		return fault.Wrap(err, "the harness could not start", "run `omniharness doctor` for the detail")
 	}
 	defer rt.Close()
+	// Before asking for anything, answer the question a first run hits: can
+	// this machine reach its gateway, and is the rest of the setup sane? A
+	// failure here names one next step instead of a stack of errors.
+	report := preflight(ctx, cfg, rt)
+	report.Print(os.Stderr)
+	if !report.OK {
+		return fmt.Errorf("%s", report.Summary)
+	}
 	if err := ensureAuth(ctx, rt, cfg, authPrompter{interactive: isTerminal(os.Stdin), stdin: os.Stdin}); err != nil {
 		return err
 	}
-	configPath := rootOpts.ConfigPath
-	if configPath == "" {
-		configPath = config.DefaultPath()
-	}
-	return tui.Run(cfg, rt, configPath)
+	return tui.Run(cfg, rt, configPath())
 }
 
 // isTerminal reports whether f is attached to an interactive terminal.
