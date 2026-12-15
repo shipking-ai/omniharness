@@ -44,6 +44,15 @@ latest_published() {
   npm view omniharness-cli version 2>/dev/null || true
 }
 
+# latest_tag reads the newest release tag already in the repository. This is a
+# second guard against a just-published npm version not being visible in the
+# registry yet.
+latest_tag() {
+  git tag --list 'v*' --sort=-v:refname 2>/dev/null \
+    | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+    | head -1 | sed 's/^v//' || true
+}
+
 # go_version reads the one source of truth.
 go_version() {
   sed -n 's/^var Version = "\([0-9][0-9.]*\)"$/\1/p' internal/version/version.go
@@ -56,22 +65,25 @@ go_version() {
 # the published version is the only way to avoid a publish npm will refuse.
 next_version() {
   VERSION_ARG="$VERSION_ARG" BUMP="$BUMP" LATEST_PUBLISHED="$(latest_published)" \
-    GO_VERSION="$(go_version)" node -e '
+    LATEST_TAG="$(latest_tag)" GO_VERSION="$(go_version)" node -e '
     const go = process.env.GO_VERSION;
     if (!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(go)) {
       console.error("cannot read the version from internal/version/version.go");
       process.exit(1);
     }
     const latest = process.env.LATEST_PUBLISHED;
+    const tag = process.env.LATEST_TAG;
     const newer = (a, b) => {
       const [x, y] = [a.split(".").map(Number), b.split(".").map(Number)];
       for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i];
       return false;
     };
     let base = go;
-    if (latest && newer(latest, go)) {
-      console.error(`note: npm has ${latest}, ahead of internal/version (${go}) — moving from ${latest}`);
-      base = latest;
+    for (const [candidate, source] of [[tag, "git tag v"], [latest, "npm has"]]) {
+      if (candidate && /^[0-9]+\.[0-9]+\.[0-9]+$/.test(candidate) && newer(candidate, base)) {
+        console.error(`note: ${source}${candidate}, ahead of ${base} — moving from ${candidate}`);
+        base = candidate;
+      }
     }
     const [maj, min, pat] = base.split(".").map(Number);
     if (process.env.VERSION_ARG) console.log(process.env.VERSION_ARG);
