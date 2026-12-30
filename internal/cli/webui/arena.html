@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>model arena · omniharness</title>
+<!-- Same promise as every other surface: all assets come from the binary. -->
+<link rel="stylesheet" href="/theme.css">
+<style>
+  body{height:auto;min-height:100%;overflow:auto}
+
+  .bar{
+    position:sticky;top:0;z-index:10;display:flex;align-items:center;gap:12px;
+    padding:12px 22px;border-bottom:1px solid var(--line-soft);
+    background:rgba(8,9,11,.86);backdrop-filter:blur(16px) saturate(120%);
+  }
+  .brand{display:flex;align-items:baseline;gap:9px;min-width:0}
+  .brand-name{font-weight:650;letter-spacing:-.015em;font-size:15px;color:var(--ink);text-decoration:none}
+  .brand-name .a{color:var(--accent)}
+  .brand-sep{color:var(--ink-4)}
+  .brand-here{font-size:13px;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .spacer{flex:1}
+  .chip{
+    display:inline-flex;align-items:center;gap:7px;font-size:12px;font-weight:550;
+    padding:5px 11px;border-radius:99px;border:1px solid var(--line);
+    background:var(--s2);color:var(--ink-2);white-space:nowrap;
+  }
+  .chip.ok{color:var(--success);border-color:rgba(110,231,168,.3);background:rgba(110,231,168,.08)}
+  .chip.bad{color:var(--error);border-color:rgba(255,107,138,.3);background:rgba(255,107,138,.08)}
+  .dot{width:6px;height:6px;border-radius:99px;display:inline-block;background:var(--ink-3)}
+  .dot.ok{background:var(--success)}
+  .dot.bad{background:var(--error)}
+  .ghost{
+    font:inherit;font-size:12.5px;cursor:pointer;padding:6px 12px;border-radius:var(--r-sm);
+    background:transparent;color:var(--ink-2);border:1px solid var(--line);text-decoration:none;
+    transition:background .15s ease,color .15s ease,border-color .15s ease;
+  }
+  .ghost:hover{background:var(--s2);color:var(--ink)}
+  .ghost.danger:hover{color:var(--error);border-color:rgba(255,107,138,.45);background:rgba(255,107,138,.08)}
+  .ghost:disabled{opacity:.4;cursor:default}
+
+  .layout{
+    display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:22px;
+    padding:20px 22px 40px;max-width:1760px;margin:0 auto;align-items:start;
+  }
+  @media (max-width:1000px){ .layout{grid-template-columns:1fr} }
+
+  /* ── Composer ─────────────────────────────────────────────── */
+  .composer{
+    background:rgba(21,25,34,.9);border:1px solid var(--line);border-radius:var(--r-lg);
+    padding:14px 16px;box-shadow:var(--sh-1);display:flex;flex-direction:column;gap:12px;
+  }
+  .composer:focus-within{border-color:var(--accent-dim)}
+  textarea{
+    width:100%;resize:vertical;background:transparent;color:var(--ink);border:0;outline:none;
+    font:inherit;font-size:14.5px;line-height:1.55;min-height:64px;max-height:260px;padding:2px 0;
+  }
+  textarea::placeholder{color:var(--ink-3)}
+  .pick-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .pick-label{font-size:11px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:var(--ink-3)}
+  .pick-hint{font-size:11.5px;color:var(--ink-3)}
+  .picker{display:flex;flex-wrap:wrap;gap:6px;max-height:112px;overflow-y:auto;padding:2px 0}
+  .pick{
+    font:inherit;font-size:12px;cursor:pointer;padding:4px 10px;border-radius:99px;
+    border:1px solid var(--line);background:var(--s2);color:var(--ink-2);
+    transition:background .12s ease,color .12s ease,border-color .12s ease;
+  }
+  .pick:hover{background:var(--s3);color:var(--ink)}
+  .pick.on{border-color:var(--accent-dim);background:var(--accent-ghost);color:var(--accent-hi)}
+  .composer-foot{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .composer-foot small{font-size:11.5px;color:var(--ink-3)}
+  .primary{
+    font:inherit;font-size:13px;font-weight:600;cursor:pointer;padding:8px 16px;border-radius:var(--r-sm);
+    border:0;background:var(--accent);color:#04231f;box-shadow:0 4px 14px -4px rgba(45,212,191,.5);
+  }
+  .primary:hover{filter:brightness(1.07)}
+  .primary:disabled{opacity:.4;cursor:default;filter:none;box-shadow:none}
+  kbd{
+    font-family:var(--mono);font-size:10.5px;background:var(--s2);color:var(--ink-2);
+    border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;padding:1px 5px;
+  }
+
+  /* ── Vote banner ──────────────────────────────────────────── */
+  .vote-banner{
+    display:flex;align-items:center;gap:12px;flex-wrap:wrap;
+    margin:16px 0 0;padding:11px 14px;border-radius:var(--r);
+    border:1px solid var(--line);background:var(--s1);
+  }
+  .vote-banner .prompt{flex:1;min-width:180px;font-size:13px;color:var(--ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .vote-state{font-size:12.5px;font-weight:600;color:var(--accent-hi)}
+  .vote-state.draw{color:var(--warn)}
+
+  /* ── Columns ──────────────────────────────────────────────── */
+  .columns{
+    display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));
+    gap:14px;margin-top:16px;align-items:stretch;
+  }
+  .empty{
+    margin-top:16px;padding:46px 20px;text-align:center;color:var(--ink-3);font-size:13px;
+    border:1px dashed var(--line);border-radius:var(--r-lg);
+  }
+  .col{
+    display:flex;flex-direction:column;min-width:0;
+    background:var(--s1);border:1px solid var(--line);border-radius:var(--r-lg);
+    box-shadow:var(--sh-1);overflow:hidden;min-height:220px;
+  }
+  .col.winner{border-color:rgba(45,212,191,.55);box-shadow:0 0 0 1px rgba(45,212,191,.25),var(--sh-1)}
+  .col-head{
+    flex:none;display:flex;align-items:flex-start;gap:10px;padding:12px 14px 10px;
+    border-bottom:1px solid var(--line-soft);
+  }
+  .col-id{min-width:0;flex:1}
+  .col-model{font-family:var(--mono);font-size:12.5px;font-weight:600;color:var(--ink);word-break:break-all}
+  .col-sub{font-size:11.5px;color:var(--ink-3);margin-top:2px;word-break:break-word}
+  .badge{
+    flex:none;font-size:10.5px;font-weight:650;letter-spacing:.04em;text-transform:uppercase;
+    padding:2px 7px;border-radius:99px;border:1px solid var(--line);color:var(--ink-3);
+  }
+  .badge.streaming{color:var(--info);border-color:rgba(90,169,255,.35)}
+  .badge.done{color:var(--success);border-color:rgba(110,231,168,.35)}
+  .badge.error,.badge.timeout{color:var(--error);border-color:rgba(255,107,138,.35)}
+  .badge.cancelled{color:var(--warn);border-color:rgba(240,194,100,.35)}
+  .badge.winner{color:var(--accent-hi);border-color:rgba(45,212,191,.5);background:var(--accent-ghost)}
+  .col-metrics{
+    flex:none;display:flex;flex-wrap:wrap;gap:6px 14px;padding:8px 14px;
+    border-bottom:1px solid var(--line-soft);font-size:11.5px;color:var(--ink-3);
+  }
+  .col-metrics b{font-family:var(--mono);font-weight:550;color:var(--ink-2);margin-left:4px}
+  .col-metrics .metric{white-space:nowrap}
+  .col-answer{
+    flex:1;padding:12px 14px;min-height:60px;overflow-wrap:anywhere;
+    font-size:13.5px;line-height:1.6;color:var(--ink-2);
+  }
+  .col-answer:empty::before{content:'waiting for the first token…';color:var(--ink-4);font-size:12.5px}
+  .col.failed .col-answer:empty{display:none}
+  .col-error{
+    flex:none;margin:0 14px 12px;padding:10px 12px;border-radius:var(--r-sm);
+    border:1px solid rgba(255,107,138,.35);background:rgba(255,107,138,.08);
+    color:var(--error);font-size:12.5px;line-height:1.45;overflow-wrap:anywhere;
+  }
+  .col-error.streaming{color:var(--info);border-color:rgba(90,169,255,.3);background:rgba(90,169,255,.07)}
+  .col-foot{flex:none;padding:10px 14px 12px;border-top:1px solid var(--line-soft);display:flex;gap:8px}
+  .vote-btn{
+    flex:1;font:inherit;font-size:12.5px;font-weight:550;cursor:pointer;padding:7px 10px;
+    border-radius:var(--r-sm);border:1px solid var(--line);background:var(--s2);color:var(--ink-2);
+    transition:background .15s ease,color .15s ease,border-color .15s ease;
+  }
+  .vote-btn:hover:not(:disabled){background:var(--s3);color:var(--ink);border-color:var(--line-strong)}
+  .vote-btn:disabled{opacity:.45;cursor:default}
+  .vote-btn.chosen{border-color:var(--accent-dim);background:var(--accent-ghost);color:var(--accent-hi);opacity:1}
+
+  /* ── Markdown ─────────────────────────────────────────────── */
+  .md p{margin:0 0 9px}
+  .md p:last-child{margin-bottom:0}
+  .md h1,.md h2,.md h3,.md h4{color:var(--ink);line-height:1.3;margin:14px 0 8px;letter-spacing:-.012em}
+  .md h1{font-size:17px}.md h2{font-size:15.5px}.md h3{font-size:14px}.md h4{font-size:13.5px}
+  .md ul,.md ol{margin:0 0 9px;padding-left:20px}
+  .md li{margin:2px 0}
+  .md blockquote{margin:0 0 9px;padding:2px 0 2px 12px;border-left:2px solid var(--line-strong);color:var(--ink-3)}
+  .md code{font-family:var(--mono);font-size:12px;background:var(--s3);border-radius:4px;padding:1px 5px;color:var(--ink)}
+  .md a{color:var(--accent-hi)}
+  .md pre.code{
+    margin:10px 0;padding:11px 12px;overflow-x:auto;border-radius:var(--r);
+    background:var(--s2);border:1px solid var(--line-soft);
+  }
+  .md pre.code code{display:block;background:none;padding:0;font-size:12px;line-height:1.55;white-space:pre;color:var(--ink-2)}
+  /* Highlight tokens, shared with the workspace view. */
+  .t-c{color:var(--ink-4)} .t-s{color:#9fd88a} .t-k{color:#c792ea} .t-n{color:#f0c264} .t-f{color:#5aa9ff}
+
+  /* ── Side panels ──────────────────────────────────────────── */
+  .side{display:flex;flex-direction:column;gap:16px;position:sticky;top:66px;min-width:0}
+  @media (max-width:1000px){ .side{position:static} }
+  .panel{background:var(--s1);border:1px solid var(--line);border-radius:var(--r-lg);overflow:hidden}
+  .panel h2{
+    font-size:11px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:var(--ink-3);
+    padding:11px 14px 9px;border-bottom:1px solid var(--line-soft);
+  }
+  .panel-body{padding:8px 10px 10px;max-height:46vh;overflow-y:auto}
+  .none{font-size:12.5px;color:var(--ink-3);padding:8px 6px}
+
+  table.stats{width:100%;border-collapse:collapse;font-size:12px}
+  table.stats th{
+    text-align:left;font-weight:600;color:var(--ink-3);font-size:10.5px;
+    text-transform:uppercase;letter-spacing:.05em;padding:4px 6px;white-space:nowrap;
+  }
+  table.stats td{padding:6px 6px;border-top:1px solid var(--line-soft);color:var(--ink-2);vertical-align:top}
+  table.stats td.model{font-family:var(--mono);font-size:11.5px;color:var(--ink);word-break:break-all}
+  table.stats td.num{font-family:var(--mono);font-size:11.5px;white-space:nowrap;font-variant-numeric:tabular-nums}
+
+  .hist{
+    display:block;width:100%;text-align:left;border:0;background:transparent;cursor:pointer;
+    color:var(--ink-2);font:inherit;padding:8px 8px;border-radius:var(--r-sm);
+    transition:background .12s ease;
+  }
+  .hist:hover{background:var(--s2)}
+  .hist.active{background:var(--s3);box-shadow:inset 2px 0 0 var(--accent)}
+  .hist-prompt{font-size:12.5px;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .hist-meta{font-size:11px;color:var(--ink-3);margin-top:3px;display:flex;gap:8px;flex-wrap:wrap}
+  .hist-vote{color:var(--accent-hi)}
+  .hist-vote.draw{color:var(--warn)}
+
+  @media (prefers-reduced-motion:reduce){ *{transition-duration:.01ms !important} }
+</style>
+</head>
+<body>
+<header class="bar">
+  <div class="brand">
+    <a class="brand-name" href="/"><span class="a">omni</span>harness</a>
+    <span class="brand-sep">/</span>
+    <span class="brand-here">model arena</span>
+  </div>
+  <span class="spacer"></span>
+  <span class="chip" id="gw-chip"><span class="dot" id="gw-dot"></span><span id="gw-text">gateway …</span></span>
+  <a class="ghost" href="/">runs</a>
+</header>
+
+<main class="layout">
+  <section>
+    <form class="composer" id="composer">
+      <textarea id="prompt" rows="3" placeholder="Ask one question. Several models answer at the same time."></textarea>
+      <div>
+        <div class="pick-head">
+          <span class="pick-label">models</span>
+          <span class="pick-hint" id="pick-hint">loading the gateway catalog…</span>
+        </div>
+        <div class="picker" id="picker"></div>
+      </div>
+      <div class="composer-foot">
+        <button class="primary" id="run">race models</button>
+        <button class="ghost danger" id="cancel" type="button" hidden>stop</button>
+        <span class="spacer"></span>
+        <small><kbd>ctrl</kbd>+<kbd>enter</kbd> sends</small>
+      </div>
+    </form>
+
+    <div class="vote-banner" id="vote-banner" hidden>
+      <span class="prompt" id="vote-prompt"></span>
+      <span class="vote-state" id="vote-state"></span>
+      <button class="ghost" id="draw" type="button">call it a draw</button>
+    </div>
+
+    <div class="empty" id="empty">
+      Pick at least two models, type a prompt, and press race models. Each answer streams in its own column, and you vote the best one (or call a draw). The vote and model records are saved.
+    </div>
+    <div class="columns" id="columns" hidden></div>
+  </section>
+
+  <aside class="side">
+    <div class="panel">
+      <h2>model record</h2>
+      <div class="panel-body" id="stats"><div class="none">no votes yet</div></div>
+    </div>
+    <div class="panel">
+      <h2>history</h2>
+      <div class="panel-body" id="history"><div class="none">no runs yet</div></div>
+    </div>
+  </aside>
+</main>
+
+<script src="/core.js"></script>
+<script src="/highlight.js"></script>
+<script src="/arena.js"></script>
+</body>
+</html>

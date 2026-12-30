@@ -39,6 +39,12 @@
   }
   .new-run:hover{background:#222836;border-color:#2d3444}
   .new-run:active{transform:translateY(1px)}
+  .arena-link{
+    flex:none;display:block;text-align:center;text-decoration:none;font-size:12.5px;
+    color:var(--ink-2);padding:6px 10px;border-radius:var(--r-sm);border:1px solid transparent;
+    transition:background .15s ease,color .15s ease;
+  }
+  .arena-link:hover{background:var(--s2);color:var(--ink)}
 
   .rail-label{flex:none;font-size:11px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:var(--ink-3);padding:0 6px}
   .sessions{flex:1;overflow-y:auto;min-height:0;display:flex;flex-direction:column;gap:2px;margin-top:-8px}
@@ -184,6 +190,7 @@
     </div>
 
     <button class="new-run" id="new-run">new run</button>
+    <a class="arena-link" href="/arena">model arena</a>
 
     <div class="rail-label">sessions</div>
     <div class="sessions" id="sessions"><div class="sessions-empty">none yet</div></div>

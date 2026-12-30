@@ -47,7 +47,7 @@ var assetRef = regexp.MustCompile(`(?:src|href)="(/[^"]+)"`)
 // shell with no behaviour at all. Nothing in a Go test suite would otherwise
 // notice, because the Go side is perfectly happy.
 func TestEveryAssetAPageReferencesIsRouted(t *testing.T) {
-	pages := []string{"webui/index.html", "webui/desktop.html"}
+	pages := []string{"webui/index.html", "webui/desktop.html", "webui/arena.html"}
 	for _, page := range pages {
 		raw, err := webUI.ReadFile(page)
 		if err != nil {
