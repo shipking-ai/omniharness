@@ -506,15 +506,18 @@ func (o *Orchestrator) executePlan(ctx context.Context, t *task.Task, plan strat
 	}
 	// Applied here, on the caller's goroutine, rather than by each worker as
 	// it repairs: workers race the main goroutine's own writes to the task,
-	// and on cancellation this returns while they are still running.
+	// and on cancellation this returns while they are still running. The same
+	// goes for the error and the replan request, which a worker still running
+	// may set after this point: read them under the lock too.
 	mu.Lock()
 	total := repairs
+	replanReason, err = replan, firstErr
 	mu.Unlock()
 	if total > 0 {
 		t.Repairs += total
 		_ = o.deps.Store.UpdateTask(t)
 	}
-	return outputs, replan, firstErr
+	return outputs, replanReason, err
 }
 
 // stepResult wraps executeStep output.
@@ -681,6 +684,9 @@ func (o *Orchestrator) runAgent(ctx context.Context, t *task.Task, role agent.Ro
 // evaluators to judge a result the agent itself already flagged as
 // incomplete by design, not by defect.
 func (o *Orchestrator) verifyAndRepair(ctx context.Context, t *task.Task, plan strategy.Plan, outputs map[string]string, replanReason string, artifacts *sync.Map, budgets *budget.Tracker) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	final := o.finalOutput(plan, outputs)
 	t.Result = &task.Result{Summary: final, Output: final, Artifacts: artifactList(artifacts)}
 	// Read-only modes deliver a plan or an evidence answer. Running build/test
@@ -768,6 +774,12 @@ func (o *Orchestrator) verifyAndRepair(ctx context.Context, t *task.Task, plan s
 			Strategy: string(selPlan.Strategy), Reason: selPlan.Reason, Steps: stepNames(selPlan.Steps),
 		})
 		outputs, replanReason, err = o.executePlan(ctx, t, selPlan, artifacts, budgets)
+		if ctx.Err() != nil {
+			// executePlan returns while workers may still be running. Do not
+			// read outputs through finalOutput while a worker can still write
+			// to the map; a concurrent map read and write crashes the program.
+			return ctx.Err()
+		}
 		if err != nil {
 			// A real failure takes priority over a replan signal from
 			// whichever other step of this same cycle happened to succeed —
