@@ -83,7 +83,7 @@ all three.
 
 - **Host:** GitHub Pages from `/docs` or a `gh-pages` branch is the zero-infra option; Vercel/Netlify if a framework is wanted. Static either way.
 - **Stack:** plain HTML + one CSS file is enough for a single scroll page and keeps it fast. Astro if component reuse or MDX is wanted. No SPA framework needed.
-- **Domain:** still undecided, and it is the last thing blocking the social card. `og:image` and `twitter:image` are relative, so Slack, Discord and iMessage unfurl correctly and X does not; `og:url` is absent. One decision makes those absolute and closes issue #107.
+- **Domain:** still undecided, and it is the last thing blocking the social card. `SITE_URL` at the top of `landing/index.html` is empty, so `og:url`, `og:image` and `twitter:image` stay relative: Slack, Discord and iMessage unfurl correctly and X does not. Set `SITE_URL` to the production origin (no trailing slash) to make them absolute and close issue #107.
 - **Analytics:** privacy-preserving only, or none.
 - **The npm version badge / install string** should read from `omniharness-cli` at build time so it never goes stale.
 

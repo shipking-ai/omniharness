@@ -9,13 +9,13 @@
 <meta property="og:description" content="The agent harness built for OmniRoute. Four modes, a parallel swarm rail, and a premium terminal UI.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="OmniHarness">
-<!-- Relative on purpose. The Open Graph spec wants an absolute URL and some
-     crawlers (X in particular) will not resolve a relative one, but there is no
-     domain yet — see docs/landing-brief.md — and inventing one would break every
-     unfurl rather than some of them. Slack, Discord and iMessage resolve these
-     against the page URL, so the card works there today. Make these absolute,
-     and add og:url, the moment the domain is decided.
-     Rebuild the image from assets/og.source.html; recipe in .claude/CLAUDE.md. -->
+<meta property="og:url" content="/">
+<!-- Set SITE_URL below to the production origin (with no trailing slash) to
+     make the og:url, og:image and twitter:image URLs absolute. Empty keeps
+     them relative: Slack, Discord and iMessage resolve them against the page
+     URL today, while crawlers that require absolute URLs (X) will not use them
+     until a domain is chosen. Rebuild the image from assets/og.source.html;
+     recipe in .claude/CLAUDE.md. -->
 <meta property="og:image" content="/assets/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
@@ -24,6 +24,24 @@
 <meta name="twitter:title" content="OmniHarness — Route once. Run anywhere.">
 <meta name="twitter:description" content="The agent harness built for OmniRoute. Four modes, a parallel swarm rail, and a premium terminal UI.">
 <meta name="twitter:image" content="/assets/og.png">
+<script>
+  // Social-card base URL. Leave empty until the landing page has a production
+  // domain, then set it to the origin with no trailing slash, for example
+  // 'https://example.com'. The meta tags above fall back to relative paths.
+  const SITE_URL = '';
+  (() => {
+    const base = SITE_URL.replace(/\/+$/, '');
+    const url = base ? base + '/' : '/';
+    const image = base ? base + '/assets/og.png' : '/assets/og.png';
+    for (const [selector, value] of [
+      ['meta[property="og:url"]', url],
+      ['meta[property="og:image"]', image],
+      ['meta[name="twitter:image"]', image],
+    ]) {
+      document.querySelector(selector)?.setAttribute('content', value);
+    }
+  })();
+</script>
 <meta name="theme-color" content="#0e1016">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⚡</text></svg>">
 <link rel="preconnect" href="https://fonts.googleapis.com">

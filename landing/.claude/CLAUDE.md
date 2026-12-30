@@ -73,6 +73,23 @@ carries the operator's account name. The generator does both; check its
 `REDACTIONS` before re-recording, and grep the result for your own username
 before committing it.
 
+## Social card (assets/og.png)
+
+The social card is 1200x630 and is rendered from `assets/og.source.html` with a
+headless browser at exactly that size. After editing the source, rebuild it:
+
+```
+chrome --headless=new --disable-gpu --hide-scrollbars \
+  --force-device-scale-factor=1 --window-size=1200,630 \
+  --screenshot="$PWD/landing/assets/og.png" \
+  "file://$PWD/landing/assets/og.source.html"
+```
+
+`SITE_URL` at the top of `index.html` is the one place to set the production
+origin. While it is empty, `og:url`, `og:image` and `twitter:image` stay relative;
+setting it to the origin with no trailing slash makes them absolute. Check the
+rendered `<head>` after changing it.
+
 ## Deployment (Vercel)
 
 1. In Vercel dashboard: create new project → import the GitHub repo
