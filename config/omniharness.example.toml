@@ -91,6 +91,15 @@ retention_days = 90
 color = true
 refresh_ms = 100
 
+# Model arena defaults for `omniharness arena`: the models preselected in the
+# page (the live gateway catalog is listed there too), the per-model timeout
+# and optional generation limits. Every call goes through OmniRoute.
+[arena]
+models = ["auto/best-coding", "auto/best-reasoning", "auto/best-fast"]
+timeout = "120s"
+# max_tokens = 1024
+# temperature = 0.7
+
 [logging]
 level = "info"
 format = "text"

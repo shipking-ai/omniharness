@@ -96,6 +96,7 @@ omniharness stack          # list the model combos and show the one in use
 omniharness start          # Go terminal UI (alias: tui)
 omniharness serve          # loopback HTTP API + browser view
 omniharness desktop        # the same view in its own window
+omniharness arena          # race models on one prompt and vote the winner
 omniharness models | sessions | stats | diagnose <session>
 ```
 
@@ -302,6 +303,34 @@ Keys differ between the two terminal UIs: the npm TUI has `Ctrl+K` palette,
 `Ctrl+L` lenses and `Shift+Tab` permissions; the Go TUI has the keys above and
 no permission-mode axis (approvals follow the policy gate).
 
+## Model arena
+
+`omniharness arena` starts the local server and opens a browser page where one prompt is raced across
+several models at the same time through OmniRoute. The answers stream live into columns side by side
+(stacked on a narrow screen), each with the model name, first-token time, total time and speed where
+measured. Markdown and code blocks are rendered in every column.
+
+```bash
+omniharness arena                      # start the arena and open it in a browser
+omniharness arena --port 20141         # another loopback port
+omniharness arena --no-open            # print the URL only
+```
+
+The gateway address, API key and default models come from the same configuration as every other
+command (`OMNIROUTE_URL`, `OMNIROUTE_API_KEY`, and `[arena]` in `~/.omniharness.toml`). The page also
+lists the live model catalog from the gateway so you can pick other models for a race.
+
+- **Real failure handling.** A model that errors, refuses, times out or is unavailable shows its error in
+  its own column and does not stop the others. `stop` cancels every in-flight answer cleanly.
+- **Vote and record.** Vote one answer the winner, or call a draw. Votes and per-model records (wins,
+  losses, draws, average speed and first-token time over measured answers) are saved to
+  `arena.json` in the harness data directory, next to the session database.
+- **History.** Past runs and their votes are listed on the page and can be reopened.
+- **No invented numbers.** A figure the gateway did not measure is left out, not shown as zero.
+
+Arena runs use `POST /v1/arena/runs`, stream from `GET /v1/arena/runs/{id}/events` (SSE, resumable with
+`?since=` or `Last-Event-ID`), and are cancelled with `POST /v1/arena/runs/{id}/cancel`.
+
 ## The web view and the desktop window
 
 `omniharness serve` starts a loopback HTTP API and serves a browser view from the same port. Everything it
@@ -347,6 +376,13 @@ and any `Origin` must be a loopback origin.
 | `/v1/sessions` | GET | recent sessions |
 | `/v1/sessions/{id}` | GET | one session, its tasks and its metrics |
 | `/v1/sessions/{id}/events` | GET | that session's stored events, for replay |
+| `/v1/arena/models` | GET | the gateway model catalog and configured arena defaults |
+| `/v1/arena/runs` | GET, POST | list saved arena runs, or start a race `{prompt, models?}` |
+| `/v1/arena/runs/{id}` | GET | one arena run snapshot |
+| `/v1/arena/runs/{id}/events` | GET | that run's live SSE stream (`?since=`/`Last-Event-ID`) |
+| `/v1/arena/runs/{id}/cancel` | POST | stop a running race |
+| `/v1/arena/runs/{id}/vote` | POST | record the winner `{winner}` or `"draw"` |
+| `/v1/arena/stats` | GET | per-model wins, losses, draws and measured averages |
 
 `POST /v1/tasks` runs the whole task and answers once, so a client watching a five-minute run needs
 `/v1/events` to see anything in between. The SSE `id` field carries the bus publish counter: a gap means the

@@ -736,7 +736,19 @@ leads every row with a sentence ("asked the model", "model answered", "needs
 your approval") and keeps the machine name beside it, dimmed, so nothing is
 hidden and it still greps.
 
-## 12. Anti-goals
+## 12. Model arena
+
+`omniharness arena` is a third browser surface, served from the same embedded
+assets as `/` and `/desktop`, at `/arena`. Its logic lives in `internal/arena`
+so it can be tested without a browser: one prompt fans out to several models in
+parallel through `gateway.Client.ChatStream`, each model has its own context,
+timeout and error handling, and results are streamed over SSE from
+`/v1/arena/runs/{id}/events` with a replayable event log. Votes and per-model
+records (wins, losses, draws and measured averages) are written atomically to
+`arena.json` in the persistence directory. No HTTP client was added: the arena
+uses the same gateway package as every other part of the Go program.
+
+## 13. Anti-goals
 
 No Kubernetes, microservices, remote DBs, message brokers, Electron, vector
 databases, or "AI frameworks". Local-first, native, single binary.
