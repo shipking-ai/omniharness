@@ -98,8 +98,17 @@ func NewAPIHandler(parent context.Context) (http.Handler, func(), error) {
 	}
 	loadMCPServersFromConfig(parent, rt, cfg)
 
+	arenaMgr, err := newArenaManager(rt.Gateway, cfg)
+	if err != nil {
+		rt.Close()
+		return nil, nil, err
+	}
+
 	mux := http.NewServeMux()
 	mux.Handle("/", webUIHandler())
+	// The Model Arena: one prompt raced across several models, streamed live,
+	// with votes and model records saved in the data directory.
+	mux.HandleFunc("/v1/arena/", arenaAPIHandler(arenaMgr, cfg.Arena.Models))
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		diag := rt.Gateway.Diagnose(r.Context())
 		writeJSON(w, http.StatusOK, map[string]any{

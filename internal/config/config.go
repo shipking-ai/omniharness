@@ -25,6 +25,7 @@ type Config struct {
 	Telemetry   Telemetry   `toml:"telemetry"`
 	TUI         TUI         `toml:"tui"`
 	Benchmark   Benchmark   `toml:"benchmark"`
+	Arena       Arena       `toml:"arena"`
 	Logging     Logging     `toml:"logging"`
 	MCP         MCP         `toml:"mcp"`
 	Commands    []Command   `toml:"commands"`
@@ -176,6 +177,16 @@ type Benchmark struct {
 	Tasks      []string `toml:"tasks,omitempty"`
 }
 
+// Arena configures the model arena defaults. Models are the contenders
+// preselected in the arena UI; the user can still pick others from the
+// gateway catalog. Every call goes through the OmniRoute gateway.
+type Arena struct {
+	Models      []string      `toml:"models,omitempty"`
+	Timeout     time.Duration `toml:"timeout,omitempty"`
+	MaxTokens   int           `toml:"max_tokens,omitempty"`
+	Temperature float64       `toml:"temperature,omitempty"`
+}
+
 // Logging configures structured logging.
 type Logging struct {
 	Level  string `toml:"level,omitempty"`  // debug | info | warn | error
@@ -256,6 +267,13 @@ func Default() Config {
 		},
 		Benchmark: Benchmark{
 			Iterations: 3,
+		},
+		Arena: Arena{
+			// auto/* combos route to whatever provider is provisioned, so the
+			// arena works out of the box on any OmniRoute instance. The UI
+			// lists the live catalog alongside these defaults.
+			Models:  []string{"auto/best-coding", "auto/best-reasoning", "auto/best-fast"},
+			Timeout: 120 * time.Second,
 		},
 		Logging: Logging{
 			Level:  "info",

@@ -13,7 +13,7 @@ import (
 // front-end that needed the internet to draw itself would not be the same
 // product.
 //
-//go:embed webui/index.html webui/app.js webui/core.js webui/scene.js webui/theme.css webui/desktop.html webui/desktop.js webui/route.js webui/workspace.html webui/workspace.js webui/highlight.js
+//go:embed webui/index.html webui/app.js webui/core.js webui/scene.js webui/theme.css webui/desktop.html webui/desktop.js webui/route.js webui/workspace.html webui/workspace.js webui/highlight.js webui/arena.html webui/arena.js
 var webUI embed.FS
 
 // webUIFile is one embedded asset and the type to serve it as.
@@ -52,6 +52,8 @@ var webUIRoutes = map[string]webUIFile{
 	"/app":          {"webui/workspace.html", "text/html; charset=utf-8"},
 	"/workspace.js": {"webui/workspace.js", "application/javascript; charset=utf-8"},
 	"/highlight.js": {"webui/highlight.js", "application/javascript; charset=utf-8"},
+	"/arena":        {"webui/arena.html", "text/html; charset=utf-8"},
+	"/arena.js":     {"webui/arena.js", "application/javascript; charset=utf-8"},
 }
 
 // webUIHandler serves the front-end, and nothing else.
